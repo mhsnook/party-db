@@ -108,6 +108,7 @@ userspace, shipped without ceremony.
 | --- | --- |
 | `README.md` | the user-facing pitch, both setup snippets, and a per-file table of `src/` |
 | `docs/architecture.md` | the decision record — 14 settled decisions, each with its why, plus the roadmap |
+| `docs/state-machines.md` | the 15 implicit state machines, client and server: states, transitions, where each one's state lives |
 | `docs/unspecified.md` | open questions and modes we describe but have not built |
 | `docs/postgres-todo.md` | the v2 plan: WAL tailing, RPCs, identity-aware reads |
 | `docs/collection-types.md` | TanStack DB's other collection types, and our read-side capabilities |
