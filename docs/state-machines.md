@@ -591,7 +591,9 @@ stateDiagram-v2
 ## Edges the machines leave open
 
 These are the cases I found no transition for. Each states what the code does today.
-None has a test that pins it either way.
+`test/state-machine-edges.test.ts` asserts the behavior we want for edges 1, 2, 4 and 5,
+so those tests fail until each edge is closed. Edge 3 is pinned as passing in
+`test/party-transport.test.ts`.
 
 1. **A cursor ahead of the room's head.** If the room's `_oplog` restarts below a
    client's cursor (the DO's storage was wiped, or a D1 or Postgres database was
@@ -608,7 +610,9 @@ None has a test that pins it either way.
    kinds fail in opposite directions.
 3. **AuthClosed has an exit.** The README says a 1008 socket "is down for good".
    `reset()` calls `transport.reconnect()`, and PartySocket's `reconnect` redials
-   after a 1008. This may be the intended re-auth path; nothing documents it as one.
+   after a 1008. This is the re-auth path, but the README doesn't document it as one. It
+   is also the only exit: an app whose token merely expired has no way to redial and
+   keep its cursor.
 4. **A slice fold is sticky.** Once machine 12 folds a channel to whole, the client
    never sends a whole-channel unsubscribe for it (it never subscribed whole). The
    socket gets that whole channel until it reconnects. This follows the "fail toward

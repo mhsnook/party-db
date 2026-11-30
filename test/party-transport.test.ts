@@ -258,6 +258,18 @@ describe('partyTransport 1008 (policy violation) is terminal', () => {
     lastSocket().emit('close', closeEvent(1008))
     expect(seen).toEqual([])
   })
+
+  // PartySocket's own `reconnect` sets `_shouldReconnect` back to true, so this
+  // call is what redials a socket that `shouldReconnectOnClose` stopped.
+  it('redials on reset(), the way back in once the app has re-authenticated', async () => {
+    const { createPartyDb } = await import('../src/client/party-db.ts')
+    const party = createPartyDb(partyTransport({ host: 'example.com', room: 'r1' }), [])
+    const socket = lastSocket()
+    socket.emit('close', closeEvent(1008))
+
+    party.reset()
+    expect(socket.reconnect).toHaveBeenCalledOnce()
+  })
 })
 
 describe('partyTransport close', () => {
