@@ -107,6 +107,7 @@ userspace, shipped without ceremony.
 | Read this | For |
 | --- | --- |
 | `README.md` | the user-facing pitch, both setup snippets, and a per-file table of `src/` |
+| `site/` | the homepage: a static page plus a live demo room, deployed as its own Worker |
 | `docs/architecture.md` | the decision record — 14 settled decisions, each with its why, plus the roadmap |
 | `docs/unspecified.md` | open questions and modes we describe but have not built |
 | `docs/postgres-todo.md` | the v2 plan: WAL tailing, RPCs, identity-aware reads |
@@ -173,13 +174,19 @@ Four files hold the whole contract. Read them before changing anything under `sr
 | `cd <example> && pnpm build` | that example's site (vite) — run before `build:worker`, which needs `dist/` |
 | `cd <example> && pnpm build:worker` | bundles that example's worker exactly as a deploy would, without deploying |
 
+`site/` is the homepage, built like an example. Its code samples are real files
+(`site/src/snippets/`, `site/src/collections.ts`) that the Vite build highlights into
+`index.html`, so `pnpm typecheck` in `site/` fails when a sample drifts from the API.
+Its demo runs a real room per visit; `site/README.md` explains the trace the page draws.
+
 There is no lint gate yet (#75). The `test:pg` lane and `test/integration/pg-connect.test.ts`
 need a real Postgres at `PG_URL`; without it they skip, so `pnpm test` stays green with no Docker.
 The README's Testing section has the `docker run` line CI uses.
 
 **The examples are the userspace gate.** Nothing in `test/` sits outside the public surface,
-so the four example apps are the only thing that compiles party-db the way an app does —
-importing it from `../../src`. CI typechecks, builds AND runs all four (the `examples` job);
+so the four example apps and the homepage (`site/`) are the only things that compile party-db
+the way an app does — importing it from `../../src`. CI typechecks, builds AND runs all five
+(the `examples` job, `EXAMPLE=site` for the homepage);
 v0.0.2 shipped a broken `example-react-polyglot` because it did neither. Typecheck catches
 the source; the two builds catch what tsc never reads — `vite.config.ts`, `wrangler.jsonc`,
 and how a dependency resolves for the browser and for the workers runtime. Two rules when you touch them: run BOTH

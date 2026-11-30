@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>PartyDB</title>
+    <meta name="description" content="Realtime TanStack DB collections on Cloudflare Durable Objects, committed to the database you already have." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
+    <link rel="stylesheet" href="/src/site.css" />
+  </head>
+  <body>
+<div class="wrap">
+  <nav class="nav">
+    <a class="brand" href="#top">PartyDB <span class="ver">v{{version}}</span></a>
+    <ul>
+      <li><a href="#demo">How it works</a></li>
+      <li class="hide-sm"><a href="https://github.com/mhsnook/party-db/tree/main/docs/cookbooks">Cookbooks</a></li>
+      <li><a href="https://github.com/mhsnook/party-db">GitHub</a></li>
+    </ul>
+  </nav>
+
+  <header class="hero" id="top">
+    <div>
+      <div class="eyebrow">
+        <span style="--c: var(--write)">TanStack DB</span>
+        <span style="--c: var(--commit)">Durable Objects</span>
+        <span style="--c: var(--fan)">your database</span>
+      </div>
+      <h1>Your collection config is <em>the whole backend.</em></h1>
+      <p class="lede">Define a TanStack DB collection once. PartyDB runs its writes in a Cloudflare Durable Object, commits them to <strong>your own tables</strong>, and streams the committed rows to every client in the room.</p>
+      <div class="ctas">
+        <a class="btn primary" href="https://github.com/mhsnook/party-db#readme">Read the quickstart</a>
+        <a class="btn" href="#demo">Watch a write travel ↓</a>
+      </div>
+    </div>
+    <div class="code">
+      <div class="tab"><span>client.ts</span><span>the whole client setup</span></div>
+<!--snippet:hero.tsx-->
+    </div>
+  </header>
+</div>
+
+<section id="demo">
+  <div class="wrap">
+    <div class="head">
+      <p class="kicker">One write, end to end</p>
+      <h2>Add a todo on either side, and watch the room handle it</h2>
+      <p>The write lands on its own screen at once. The room checks who sent it, commits it to your database, reads back the row the database actually stored, and sends that row to every client allowed to see it.</p>
+    </div>
+
+    <div id="demo-root"></div>
+    <p class="note">This is a real room on a Cloudflare Durable Object, made for this visit. It holds each write for a moment at every step so you can follow it. Without the pauses, the round trip takes a few milliseconds.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="head">
+      <p class="kicker">Any database</p>
+      <h2>Your client transaction runs on the server, unchanged</h2>
+      <p>PartyDB implements the server half of TanStack DB's write path. The inserts, updates and deletes from one client transaction commit as one database transaction, on whichever storage the room uses. Moving between them is a server change. Your components never hear about it.</p>
+    </div>
+    <div class="modes">
+      <div class="mode"><span class="n">mode 0</span><h3>Blob</h3><p>Rows stored as JSON in the room's own storage. Nothing to set up, good for a prototype.</p><span class="ctl">less control</span><div class="bar" style="--w: 25%"></div></div>
+      <div class="mode"><span class="n">mode 1</span><h3>DO SQLite</h3><p>Your tables in the Durable Object's embedded SQLite, synchronous and right beside the socket.</p><span class="ctl">&nbsp;</span><div class="bar" style="--w: 50%"></div></div>
+      <div class="mode"><span class="n">mode 2</span><h3>D1</h3><p>Your tables in Cloudflare D1, where other Workers and other rooms can read them too.</p><span class="ctl">&nbsp;</span><div class="bar" style="--w: 75%"></div></div>
+      <div class="mode"><span class="n">mode 3</span><h3>Postgres</h3><p>Your existing Postgres. Constraint errors come back as 409s, and your RLS policies see the caller's JWT claims.</p><span class="ctl">more control</span><div class="bar" style="--w: 100%"></div></div>
+    </div>
+    <div class="split">
+      <p>Group writes across collections with TanStack's own <code>createTransaction</code>. The whole transaction goes up in one POST and commits all or nothing. Every other client receives the rows in commit order.</p>
+      <div class="code">
+        <div class="tab"><span>transaction.ts</span><span>two collections, one commit</span></div>
+<!--snippet:transaction.ts-->
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap yours">
+    <div>
+      <div class="head">
+        <p class="kicker">Bring your own database</p>
+        <h2>We don't take over your database.</h2>
+        <p>PartyDB works with the tables, constraints and policies you already have. It adds one table, <code>_oplog</code>, and writes to yours with plain SQL. Your schema stays the source of truth.</p>
+      </div>
+    </div>
+    <div>
+      <h3 class="keep">Stays yours</h3>
+      <ul>
+        <li>Your tables and your migrations<span>We never create or alter them.</span></li>
+        <li>Your constraints<span>A CHECK or UNIQUE refusal rolls the client back with the constraint's name.</span></li>
+        <li>Your row-level security<span>On Postgres, your RLS policies see the caller's verified claims.</span></li>
+        <li>Your auth provider<span>One <code>authorize(req)</code> function guards the socket and the write.</span></li>
+      </ul>
+    </div>
+    <div>
+      <h3 class="skip">You never write</h3>
+      <ul>
+        <li><code>onInsert</code>, <code>onUpdate</code> or <code>onDelete</code><span>The collection's handlers come wired up.</span></li>
+        <li>A write API<span>Every collection shares one endpoint.</span></li>
+        <li>A WebSocket server<span>One socket per room carries every collection.</span></li>
+        <li>Reconnect and catch-up logic<span>A returning client gets exactly what it missed.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="head">
+      <p class="kicker">Past the todo list</p>
+      <h2>Built for the app you ship after the demo</h2>
+    </div>
+    <div class="cards">
+      <div class="card"><h3>Reconnect with a delta</h3><p>A client reconnects with the last seq it saw and receives only the changes since. If it has been away longer than the log keeps, it gets a fresh snapshot instead.</p><div class="sig">?since=&lt;seq&gt; · reset: true</div></div>
+      <div class="card"><h3>Rows that belong to someone</h3><p>Name an owner column and set an access policy per verb. The room checks every write, and filters every read: the snapshot, the delta and the live fan-out.</p><div class="sig">ownerColumn · access: { read, insert, update, delete }</div></div>
+      <div class="card"><h3>Load one thread at a time</h3><p>Name a <code>sliceBy</code> column, and each live query's <code>where</code> becomes the subscription. A new comment reaches only the clients watching its thread.</p><div class="sig">sliceBy: 'thread_id'</div></div>
+      <div class="card"><h3>No flicker when it settles</h3><p>The optimistic row stays on screen until its own seq comes back down the socket. Then the committed row replaces it in place.</p><div class="sig">waitForSeq(seq)</div></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="head">
+      <p class="kicker">The whole setup</p>
+      <h2>Three files, and two of them you were writing anyway</h2>
+      <p>The demo above uses these two collections. The definitions are shared, so the client and the room agree on names, keys and owners.</p>
+    </div>
+    <div class="setup">
+      <div class="code">
+        <div class="tab"><span>collections.ts</span><span>shared</span></div>
+<!--snippet:collections.ts-->
+      </div>
+      <div class="code">
+        <div class="tab"><span>client.ts</span><span>browser</span></div>
+<!--snippet:client.ts-->
+      </div>
+      <div class="code">
+        <div class="tab"><span>server.ts</span><span>worker</span></div>
+<!--snippet:server.ts-->
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>PartyDB is MIT licensed and incubating. APIs may change before 1.0.</span>
+    <span><a href="https://github.com/mhsnook/party-db">GitHub</a><a href="https://github.com/mhsnook/party-db/blob/main/docs/architecture.md">Architecture</a><a href="https://github.com/mhsnook/party-db/issues">Issues</a></span>
+  </div>
+</footer>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

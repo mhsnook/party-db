@@ -95,7 +95,7 @@ describe('the POST envelope reports the database verdict', () => {
     expect(res.status).toBe(409)
     const body = (await res.json()) as WriteReject
     expect(body.error).toBeTruthy()
-    expect(body.constraint).toMatch(/todos/) // best-effort constraint context
+    expect(body.constraint).toBe('UNIQUE: todos.id')
   })
 
   it('rejects a malformed (non-array) body with 400', async () => {
