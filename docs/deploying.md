@@ -51,13 +51,14 @@ Why each part is there:
 
 | App | Worker name | Serves its page | Needs before first deploy | Connected to Workers Builds |
 | --- | --- | --- | --- | --- |
-| `site/` | `party-db-site` | yes, static assets only | nothing | ? |
-| `example-react-rdbms/` | `party-db-example-react-rdbms` | yes | nothing (D1 is optional) | ? |
-| `example-react-polyglot/` | `party-db-example-react-polyglot` | yes | nothing | ? |
-| `example-react/` | `party-db-example-react` | **no** | see below | ? |
-| `example/` | `party-db-example` | **no** | see below | ? |
+| `site/` | `party-db-site` | yes, static assets only | nothing | yes |
+| `example-react-rdbms/` | `party-db-example-react-rdbms` | yes | nothing (D1 is optional) | yes |
+| `example-react-polyglot/` | `party-db-example-react-polyglot` | yes | nothing | yes |
+| `example-react/` | `party-db-example-react` | **no** | see below | yes |
+| `example/` | `party-db-example` | **no** | see below | yes |
 
-The last column is a record of the dashboard. Fill in "yes" or "no" for each app.
+The last column records the dashboard. Every app is connected, so a push to `main`
+that touches an app's watch paths deploys that app.
 
 ### `site/`
 
@@ -79,8 +80,9 @@ Same as rdbms, with no D1 option.
 
 ### `example-react/` and `example/`
 
-Their `wrangler.jsonc` has no `assets` block, so a deploy puts only the room
-(`/parties/*`) online. Their page runs only under `pnpm dev`, where Vite serves it
+Both are connected, but their `wrangler.jsonc` has no `assets` block, so each
+deploy puts only the room (`/parties/*`) online. Their Workers Builds still runs
+`pnpm build`, and `wrangler deploy` ignores the `dist/` it produces. Their page runs only under `pnpm dev`, where Vite serves it
 and proxies `/parties` to the worker. To deploy the page as well, add
 `"assets": { "directory": "./dist" }` to `wrangler.jsonc`, as the other examples do.
 
