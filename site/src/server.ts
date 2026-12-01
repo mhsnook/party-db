@@ -4,7 +4,6 @@ import {
   SqliteAdapter,
   authHooks,
   bearer,
-  definePartyCollection,
   getTokenFromRequest,
   type AuthContext,
   type PartyCollection,
@@ -13,14 +12,13 @@ import {
   type WriteIdentity,
 } from '../../src/server/index.ts'
 import type { WriteBatch } from '../../src/protocol.ts'
+import { readsPublic } from '../../src/schema.ts'
 import { notes, todos } from './collections.ts'
 import { migrations } from './migrations/index.ts'
-import { PACE_MS, type TraceBatch, type TraceEvent } from './trace.ts'
+import { PACE_MS, ROOM_TTL_MS, type TraceBatch, type TraceEvent } from './trace.ts'
 
 const USERS = new Set(['ana', 'bo'])
 const OBSERVER = 'observer'
-// A visitor's room is deleted this long after it first starts.
-const ROOM_TTL_MS = 24 * 60 * 60 * 1000
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const keyOf = (batches: WriteBatch[]) => String(batches[0]?.ops[0]?.value?.id ?? '')
@@ -45,20 +43,31 @@ function identityOf(req: Request): WriteIdentity | null {
   return token && USERS.has(token) ? { claims: { sub: token } } : null
 }
 
-// One room class per storage mode. Both run the same collections for the same
-// client; only `createAdapter` and the server-side collection shapes differ.
 abstract class DemoRoom extends PartyDbServer {
   auth = identityOf
 
-  // keys of the writes in flight from the page, so seeds and snapshots stay quiet
-  private traced = new Set<string>()
+  // keys of the writes in flight from the page, so seeds and snapshots stay
+  // quiet. Counted, because Ana and Bo can both have a write on one row in flight.
+  private traced = new Map<string, number>()
+  // Safe as one field: readRows and write run inside the core's write queue.
   private tracing: string | null = null
 
   protected abstract migrate(): void
 
+  private observed(): boolean {
+    return !this.getConnections(OBSERVER)[Symbol.iterator]().next().done
+  }
+
   protected trace(event: TraceEvent) {
     const frame = JSON.stringify({ trace: event })
     for (const conn of this.getConnections(OBSERVER)) conn.send(frame)
+  }
+
+  private readersOf(batch: { channel: string; ops: { value: Record<string, unknown> }[] }): TraceBatch['readers'] {
+    const collection = this.collections.find((c) => c.name === batch.channel)
+    if (!collection || readsPublic(collection)) return 'everyone'
+    const owner = String(collection.ownerColumn)
+    return [...new Set(batch.ops.map((op) => String(op.value[owner])))]
   }
 
   protected engine(): SqlEngine {
@@ -77,12 +86,6 @@ abstract class DemoRoom extends PartyDbServer {
   protected createAdapter(): PersistenceAdapter {
     const inner = new SqliteAdapter(this.engine(), this.collections, { oplogRetention: 500 })
     const room = this
-    const readersOf = (batch: { channel: string; ops: { value: Record<string, unknown> }[] }): TraceBatch['readers'] => {
-      const collection = room.collections.find((c) => c.name === batch.channel)
-      const read = typeof collection?.access === 'object' && 'read' in collection.access ? collection.access.read : 'owner'
-      if (read === 'public') return 'everyone'
-      return [...new Set(batch.ops.map((op) => String(op.value.owner_id)))]
-    }
     return {
       init: () => inner.init(),
       snapshot: (channel, slice) => inner.snapshot(channel, slice),
@@ -115,7 +118,7 @@ abstract class DemoRoom extends PartyDbServer {
         room.trace({
           kind: 'commit',
           key,
-          batches: sequenced.map((b) => ({ channel: b.channel, seq: b.seq, rows: b.ops.map((op) => op.value), readers: readersOf(b) })),
+          batches: sequenced.map((b) => ({ channel: b.channel, seq: b.seq, rows: b.ops.map((op) => op.value), readers: room.readersOf(b) })),
         })
         // hold the queue until the page's dot reaches the fan-out, then let the
         // core broadcast
@@ -147,7 +150,8 @@ abstract class DemoRoom extends PartyDbServer {
   }
 
   async onRequest(req: Request): Promise<Response> {
-    let body: WriteBatch[] = []
+    if (!this.observed()) return super.onRequest(req)
+    let body: WriteBatch[]
     try {
       body = (await req.clone().json()) as WriteBatch[]
     } catch {
@@ -155,20 +159,24 @@ abstract class DemoRoom extends PartyDbServer {
     }
     const key = keyOf(body)
     const from = identityOf(req)?.claims?.sub
-    this.traced.add(key)
+    const first = body[0]
+    this.traced.set(key, (this.traced.get(key) ?? 0) + 1)
     try {
       this.trace({
         kind: 'arrive',
         key,
         from: typeof from === 'string' ? from : null,
-        ops: body.flatMap((b) => b.ops.map((op) => ({ channel: b.channel, verb: op.type, key: String(op.value.id) }))),
+        channel: first?.channel ?? '',
+        verb: first?.ops[0]?.type ?? '',
       })
       await sleep(PACE_MS * 2)
       const res = await super.onRequest(req)
       this.trace({ kind: 'response', key, status: res.status, body: await res.clone().json().catch(() => null) })
       return res
     } finally {
-      this.traced.delete(key)
+      const left = (this.traced.get(key) ?? 1) - 1
+      if (left) this.traced.set(key, left)
+      else this.traced.delete(key)
     }
   }
 }
@@ -184,10 +192,7 @@ export class SqliteRoom extends DemoRoom {
 // Mode 0: the same collections with no schema, so party-db stores each row as
 // JSON in a table it owns. No DDL, and no CHECK constraint to refuse anything.
 export class BlobRoom extends DemoRoom {
-  collections: PartyCollection<any>[] = [
-    definePartyCollection({ name: 'todos', key: 'id', ownerColumn: 'owner_id', access: todos.access }),
-    definePartyCollection({ name: 'notes', key: 'id', ownerColumn: 'owner_id' }),
-  ]
+  collections: PartyCollection<any>[] = [todos, notes].map(({ schema: _schema, ...collection }) => collection)
   protected migrate() {}
 }
 

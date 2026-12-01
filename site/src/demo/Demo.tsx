@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useLiveQuery } from '@tanstack/react-db'
 import { WriteError } from '../../../src/client/index.ts'
-import type { Todo } from '../collections.ts'
+import type { Item } from '../collections.ts'
 import { Animator, NAME, USER, short, type ClientId } from './animator.ts'
 import { sessionFor, type Mode, type Session } from './session.ts'
 
 type Channel = 'todos' | 'notes'
-type Item = Todo & { channel: Channel }
+type Row = Item & { channel: Channel }
 
 const DB_LABEL: Record<Mode, { name: string; sub: string }> = {
   sqlite: { name: 'SQLite', sub: 'your tables' },
@@ -41,20 +41,16 @@ export function Demo() {
     return () => clearTimeout(t)
   }, [animator, session])
 
-  const switchTo = (next: Mode) => {
-    if (next !== mode) setMode(next)
-  }
-
   return (
     <>
       <div className="toolbar">
         <div className="toolbar-mode">
           <span className="label">Database</span>
           <div className="seg" role="group" aria-label="Database">
-            <button type="button" aria-pressed={mode === 'blob'} onClick={() => switchTo('blob')}>
+            <button type="button" aria-pressed={mode === 'blob'} onClick={() => setMode('blob')}>
               Blob
             </button>
-            <button type="button" aria-pressed={mode === 'sqlite'} onClick={() => switchTo('sqlite')}>
+            <button type="button" aria-pressed={mode === 'sqlite'} onClick={() => setMode('sqlite')}>
               DO SQLite
             </button>
             <button type="button" disabled title="Runs the same wire against your own D1 database. Not hosted in this demo.">
@@ -92,8 +88,6 @@ export function Demo() {
   )
 }
 
-// Every write on the page goes through here: a plain TanStack DB insert or update
-// on that client's collection. party-db does the rest.
 function write(animator: Animator, session: Session, client: ClientId, channel: Channel, title: string) {
   const id = crypto.randomUUID()
   const value = { id, title, done: false, owner_id: USER[client] }
@@ -102,7 +96,7 @@ function write(animator: Animator, session: Session, client: ClientId, channel: 
   report(client, id, tx.isPersisted.promise)
 }
 
-function toggle(animator: Animator, session: Session, client: ClientId, item: Item) {
+function toggle(animator: Animator, session: Session, client: ClientId, item: Row) {
   animator.send(client, item.id, `db.${item.channel}.update(${short(item.id)}, { done: ${!item.done} })`)
   const tx = session.clients[client].db[item.channel].update(item.id, (draft) => {
     draft.done = !draft.done
@@ -148,7 +142,7 @@ function ClientPane({ client, session, animator }: { client: ClientId; session: 
 
   const { data: todoRows } = useLiveQuery((q) => q.from({ t: db.todos }), [db])
   const { data: noteRows } = useLiveQuery((q) => q.from({ n: db.notes }), [db])
-  const items: Item[] = [
+  const items: Row[] = [
     ...todoRows.map((t) => ({ ...t, channel: 'todos' as const })),
     ...noteRows.map((n) => ({ ...n, channel: 'notes' as const })),
   ]

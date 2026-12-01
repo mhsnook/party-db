@@ -1,3 +1,5 @@
+import { accessFor } from '../../../src/schema.ts'
+import { notes, todos } from '../collections.ts'
 import { PACE_MS, type TraceEvent } from '../trace.ts'
 
 export type ClientId = 'A' | 'B'
@@ -12,7 +14,7 @@ const svgNS = 'http://www.w3.org/2000/svg'
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, reduceMotion() ? 0 : ms))
 
-type Flight = { key: string; client: ClientId; rolledBack: boolean; inPath: string }
+type Flight = { key: string; client: ClientId; rolledBack: boolean }
 
 export function short(value: unknown): string {
   if (typeof value === 'string') {
@@ -114,15 +116,14 @@ export class Animator {
 
   // The page calls this the moment a client's collection hands a write to party-db.
   send(client: ClientId, key: string, describe: string) {
-    const inPath = client === 'A' ? 'inA' : 'inB'
-    const flight: Flight = { key, client, rolledBack: false, inPath }
+    const flight: Flight = { key, client, rolledBack: false }
     const queue = this.flights.get(key) ?? []
     queue.push(flight)
     this.flights.set(key, queue)
     this.then(() => {
       this.separator()
       this.log('w', `client ${client}`, `${describe} → optimistic now, POST /write`)
-      return this.travel(inPath, COLOR.write)
+      return this.travel(`in${client}`, COLOR.write)
     })
   }
 
@@ -148,8 +149,7 @@ export class Animator {
           this.log('w', 'auth', `token → sub: ${short(event.from)}`)
           await this.travel('s1', COLOR.write)
           this.light('gate', COLOR.write, 1200)
-          const op = event.ops[0]
-          if (op) this.log('w', 'gate', `${op.channel}.${op.verb}: ${policyOf(op.channel, op.verb)}`)
+          this.log('w', 'gate', `${event.channel}.${event.verb}: ${policyOf(event.channel, event.verb)}`)
         })
         break
       case 'sql':
@@ -176,7 +176,7 @@ export class Animator {
           await this.travel('toDb', COLOR.reject, { reverse: true })
           await this.travel('s2', COLOR.reject, { reverse: true })
           await this.travel('s1', COLOR.reject, { reverse: true })
-          await this.travel(flight.inPath, COLOR.reject, { reverse: true })
+          await this.travel(`in${flight.client}`, COLOR.reject, { reverse: true })
         })
         break
       case 'commit':
@@ -208,9 +208,7 @@ export class Animator {
           }
           await Promise.all(
             (['A', 'B'] as const).map((c) =>
-              reach.has(c)
-                ? this.travel(c === 'A' ? 'outA' : 'outB', COLOR.fan)
-                : this.travel(c === 'A' ? 'outA' : 'outB', COLOR.idle, { fade: 0.28 }),
+              this.travel(`out${c}`, reach.has(c) ? COLOR.fan : COLOR.idle, { fade: reach.has(c) ? 1 : 0.28 }),
             ),
           )
           for (const c of ['A', 'B'] as const) if (!reach.has(c)) this.log('n', 'fan-out', `${NAME[c]} can't read it, so nothing is sent`)
@@ -226,7 +224,7 @@ export class Animator {
             this.log('x', 'response', `${event.status} ${error}`)
             if (!flight.rolledBack) {
               await this.travel('s1', COLOR.reject, { reverse: true })
-              await this.travel(flight.inPath, COLOR.reject, { reverse: true })
+              await this.travel(`in${flight.client}`, COLOR.reject, { reverse: true })
             }
             this.log('x', `client ${flight.client}`, 'TanStack DB rolls the optimistic change back')
           }
@@ -243,9 +241,17 @@ export class Animator {
   }
 }
 
-// Mirrors the `access` in collections.ts, for the log only.
+const COLLECTIONS = { todos, notes }
+const MEANS: Record<string, string> = {
+  public: 'anyone',
+  authed: 'any signed-in writer',
+  owner: "only the row's owner",
+  none: 'nobody',
+}
+
 function policyOf(channel: string, verb: string): string {
-  if (channel === 'notes') return `'owner' → owner_id must be the writer`
-  if (verb === 'insert') return `'authed' → any signed-in writer`
-  return `'owner' → only the row's owner`
+  const collection = COLLECTIONS[channel as keyof typeof COLLECTIONS]
+  if (!collection || !['read', 'insert', 'update', 'delete'].includes(verb)) return 'unknown collection'
+  const policy = accessFor(collection, verb as 'insert')
+  return typeof policy === 'string' ? `'${policy}' → ${MEANS[policy]}` : JSON.stringify(policy)
 }

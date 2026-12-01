@@ -3,8 +3,6 @@
 // from its own seams (onRequest, the adapter, the SQL engine), so every SQL line
 // on the page is a statement the room actually ran.
 
-export type TraceOp = { channel: string; verb: string; key: string }
-
 export type TraceBatch = {
   channel: string
   seq: number | string
@@ -14,7 +12,8 @@ export type TraceBatch = {
 }
 
 export type TraceEvent =
-  | { kind: 'arrive'; key: string; from: string | null; ops: TraceOp[] }
+  // the first op's channel and verb: the demo sends one op per write
+  | { kind: 'arrive'; key: string; from: string | null; channel: string; verb: string }
   | { kind: 'sql'; key: string; phase: 'read' | 'write'; sql: string; binds: unknown[] }
   | { kind: 'begin'; key: string }
   | { kind: 'commit'; key: string; batches: TraceBatch[] }
@@ -30,3 +29,6 @@ export function isTraceFrame(value: unknown): value is TraceFrame {
 // How long the room holds each write at each step, so a person can follow it.
 // The page's animation spends the same time on the matching wires.
 export const PACE_MS = 420
+
+// A room deletes itself this long after it first starts.
+export const ROOM_TTL_MS = 24 * 60 * 60 * 1000

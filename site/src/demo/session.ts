@@ -1,16 +1,17 @@
 import PartySocket from 'partysocket'
 import { createPartyDb, partyTransport } from '../../../src/client/index.ts'
 import { notes, todos } from '../collections.ts'
-import { isTraceFrame, type TraceEvent } from '../trace.ts'
+import { ROOM_TTL_MS, isTraceFrame, type TraceEvent } from '../trace.ts'
 import { USER, type ClientId } from './animator.ts'
 
 export type Mode = 'blob' | 'sqlite'
 export const PARTY: Record<Mode, string> = { blob: 'blob-room', sqlite: 'sqlite-room' }
 
-// Each visitor gets a room of their own, kept for the tab's session. The room
-// deletes itself after a day, so an older id starts over with a fresh one.
+// Each visitor gets a room of their own, kept for the tab's session. A saved id
+// is dropped at half the room's lifetime, so a tab never reopens a room that is
+// about to delete itself.
 const ROOM_KEY = 'party-db-site:room'
-const ROOM_MAX_AGE_MS = 12 * 60 * 60 * 1000
+const ROOM_MAX_AGE_MS = ROOM_TTL_MS / 2
 
 function roomId(): string {
   try {

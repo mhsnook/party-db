@@ -11,13 +11,7 @@ const here = (path: string) => new URL(path, import.meta.url)
 // a `// ---` marker set up the sample and stay off the page, and imports of the
 // repo's ../src read as the published package names.
 function snippets(): Plugin {
-  const files: Record<string, string> = {
-    'hero.tsx': 'src/snippets/hero.tsx',
-    'client.ts': 'src/snippets/client.ts',
-    'server.ts': 'src/snippets/server.ts',
-    'transaction.ts': 'src/snippets/transaction.ts',
-    'collections.ts': 'src/collections.ts',
-  }
+  const pathOf = (name: string) => (name === 'collections.ts' ? 'src/collections.ts' : `src/snippets/${name}`)
   const version = JSON.parse(readFileSync(here('../package.json'), 'utf8')).version as string
   const render = async (file: string) => {
     let code = readFileSync(here(file), 'utf8')
@@ -32,11 +26,10 @@ function snippets(): Plugin {
   return {
     name: 'party-db-site-snippets',
     async transformIndexHtml(html) {
+      const names = [...html.matchAll(/<!--snippet:([\w.]+)-->/g)].map((m) => m[1]!)
+      const rendered = await Promise.all(names.map((name) => render(pathOf(name))))
       let out = html.replaceAll('{{version}}', version)
-      for (const [name, file] of Object.entries(files)) {
-        const tag = `<!--snippet:${name}-->`
-        if (out.includes(tag)) out = out.replace(tag, await render(file))
-      }
+      names.forEach((name, i) => (out = out.replace(`<!--snippet:${name}-->`, rendered[i]!)))
       return out
     },
   }

@@ -1,26 +1,20 @@
 import { z } from 'zod'
 import { definePartyCollection } from '../../src/index.ts'
 
-export const todoSchema = z.object({
+// todos and notes share one row shape
+const itemSchema = z.object({
   id: z.string(),
   title: z.string(),
   done: z.boolean(),
   owner_id: z.string(),
 })
 
-export const noteSchema = z.object({
-  id: z.string(),
-  title: z.string(),
-  done: z.boolean(),
-  owner_id: z.string(),
-})
-
-export type Todo = z.infer<typeof todoSchema>
+export type Item = z.infer<typeof itemSchema>
 
 export const todos = definePartyCollection({
   name: 'todos',
   key: 'id',
-  schema: todoSchema,
+  schema: itemSchema,
   ownerColumn: 'owner_id',
   access: {
     read: 'public',
@@ -34,6 +28,6 @@ export const todos = definePartyCollection({
 export const notes = definePartyCollection({
   name: 'notes',
   key: 'id',
-  schema: noteSchema,
+  schema: itemSchema,
   ownerColumn: 'owner_id',
 })
