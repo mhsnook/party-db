@@ -95,7 +95,15 @@ describe('the POST envelope reports the database verdict', () => {
     expect(res.status).toBe(409)
     const body = (await res.json()) as WriteReject
     expect(body.error).toBeTruthy()
-    expect(body.constraint).toMatch(/todos/) // best-effort constraint context
+    expect(body.constraint).toBe('UNIQUE: todos.id')
+  })
+
+  it('names a two-word constraint kind in full', async () => {
+    const res = await post('reject-not-null', [
+      { channel: 'todos', ops: [{ type: 'insert', value: { id: 'nn', text: null, done: false } }] },
+    ])
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as WriteReject).constraint).toBe('NOT NULL: todos.text')
   })
 
   it('rejects a malformed (non-array) body with 400', async () => {

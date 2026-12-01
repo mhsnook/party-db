@@ -107,6 +107,7 @@ userspace, shipped without ceremony.
 | Read this | For |
 | --- | --- |
 | `README.md` | the user-facing pitch, both setup snippets, and a per-file table of `src/` |
+| `site/` | the homepage: a static page with a simulated demo, deployed as its own Worker |
 | `docs/architecture.md` | the decision record — 14 settled decisions, each with its why, plus the roadmap |
 | `docs/state-machines.md` | the 15 implicit state machines, client and server: states, transitions, where each one's state lives |
 | `docs/unspecified.md` | open questions and modes we describe but have not built |
@@ -174,13 +175,19 @@ Four files hold the whole contract. Read them before changing anything under `sr
 | `cd <example> && pnpm build` | that example's site (vite) — run before `build:worker`, which needs `dist/` |
 | `cd <example> && pnpm build:worker` | bundles that example's worker exactly as a deploy would, without deploying |
 
+`site/` is the homepage. Its demo simulates a room in the browser, so it never runs
+party-db and is not a library check: if `site` fails in CI, the site is broken, not the
+library. Its code samples are real files (`site/src/snippets/`) typechecked against
+`../src`, so a sample that drifts from the API fails the site's `pnpm typecheck`.
+
 There is no lint gate yet (#75). The `test:pg` lane and `test/integration/pg-connect.test.ts`
 need a real Postgres at `PG_URL`; without it they skip, so `pnpm test` stays green with no Docker.
 The README's Testing section has the `docker run` line CI uses.
 
 **The examples are the userspace gate.** Nothing in `test/` sits outside the public surface,
 so the four example apps are the only thing that compiles party-db the way an app does —
-importing it from `../../src`. CI typechecks, builds AND runs all four (the `examples` job);
+importing it from `../../src`. CI typechecks, builds AND runs all four (the `examples` job,
+which also runs `site/`);
 v0.0.2 shipped a broken `example-react-polyglot` because it did neither. Typecheck catches
 the source; the two builds catch what tsc never reads — `vite.config.ts`, `wrangler.jsonc`,
 and how a dependency resolves for the browser and for the workers runtime. Two rules when you touch them: run BOTH

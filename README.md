@@ -76,7 +76,7 @@ transparent, RDBMS, and Postgres CRUD.
   codegen, send schema changes over the wire, etc.
 
 
-**Examples:**
+**Examples:** (the homepage, with a simulated demo, lives in [`site/`](./site/README.md))
 
 - [React + RDBMS](./example-react-rdbms/README.md) (structured SQLite/D1 + auth, from Milestone 1)
 - [React · Polyglot](./example-react-polyglot/README.md) (🚧 public catalog + per-user
