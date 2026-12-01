@@ -133,12 +133,29 @@ export class Animator {
 
   private finish(flight: Flight) {
     const queue = this.flights.get(flight.key)
-    if (!queue) return
-    queue.splice(queue.indexOf(flight), 1)
+    const at = queue?.indexOf(flight) ?? -1
+    if (!queue || at === -1) return
+    queue.splice(at, 1)
     if (!queue.length) this.flights.delete(flight.key)
   }
 
+  // The page calls this when the write's transaction settles. A write the room
+  // never traced (no observer connected yet) would otherwise stay queued, and
+  // the next write on that row would be drawn as this one. The delay lets a
+  // trace that arrives after the settle still find its flight.
+  settled(client: ClientId, key: string) {
+    const flight = this.flights.get(key)?.find((f) => f.client === client)
+    if (flight) setTimeout(() => this.finish(flight), PACE_MS * 5)
+  }
+
   onTrace(event: TraceEvent) {
+    // A row can have writes from both clients in flight. `arrive` names the
+    // writer, so it moves that client's flight to the front for the events after it.
+    if (event.kind === 'arrive') {
+      const queue = this.flights.get(event.key)
+      const mine = queue?.findIndex((f) => USER[f.client] === event.from) ?? -1
+      if (queue && mine > 0) queue.unshift(...queue.splice(mine, 1))
+    }
     const flight = this.current(event.key)
     if (!flight) return
     switch (event.kind) {

@@ -65,7 +65,13 @@ export function Demo() {
           <button type="button" className="try" onClick={() => animator && tickOthers(animator, session)}>
             Bo ticks Ana's todo
           </button>
-          <button type="button" className="try" onClick={() => animator && write(animator, session, 'A', 'todos', LONG_TITLE)}>
+          <button
+            type="button"
+            className="try"
+            disabled={mode === 'blob'}
+            title={mode === 'blob' ? 'The Blob room has no table, so no CHECK constraint to refuse it.' : undefined}
+            onClick={() => animator && write(animator, session, 'A', 'todos', LONG_TITLE)}
+          >
             Ana sends a title the table refuses
           </button>
           <button type="button" className="try" onClick={() => animator && write(animator, session, 'A', 'notes', 'Cake is in the back fridge')}>
@@ -93,7 +99,7 @@ function write(animator: Animator, session: Session, client: ClientId, channel: 
   const value = { id, title, done: false, owner_id: USER[client] }
   animator.send(client, id, `db.${channel}.insert({ title: ${short(title)} })`)
   const tx = session.clients[client].db[channel].insert(value)
-  report(client, id, tx.isPersisted.promise)
+  report(animator, client, id, tx.isPersisted.promise)
 }
 
 function toggle(animator: Animator, session: Session, client: ClientId, item: Row) {
@@ -101,7 +107,7 @@ function toggle(animator: Animator, session: Session, client: ClientId, item: Ro
   const tx = session.clients[client].db[item.channel].update(item.id, (draft) => {
     draft.done = !draft.done
   })
-  report(client, item.id, tx.isPersisted.promise)
+  report(animator, client, item.id, tx.isPersisted.promise)
 }
 
 function tickOthers(animator: Animator, session: Session) {
@@ -117,16 +123,18 @@ const notify = (client: ClientId, error?: string) => {
   for (const l of listeners) l(client, error)
 }
 
-function report(client: ClientId, key: string, persisted: Promise<unknown>) {
+function report(animator: Animator, client: ClientId, key: string, persisted: Promise<unknown>) {
   pending.add(`${client}:${key}`)
   notify(client)
   persisted.then(
     () => {
       pending.delete(`${client}:${key}`)
+      animator.settled(client, key)
       notify(client)
     },
     (e: unknown) => {
       pending.delete(`${client}:${key}`)
+      animator.settled(client, key)
       const error =
         e instanceof WriteError ? `${e.status} · ${e.constraint ?? e.message}` : e instanceof Error ? e.message : 'write failed'
       notify(client, error)

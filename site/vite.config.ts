@@ -29,7 +29,7 @@ function snippets(): Plugin {
       const names = [...html.matchAll(/<!--snippet:([\w.]+)-->/g)].map((m) => m[1]!)
       const rendered = await Promise.all(names.map((name) => render(pathOf(name))))
       let out = html.replaceAll('{{version}}', version)
-      names.forEach((name, i) => (out = out.replace(`<!--snippet:${name}-->`, rendered[i]!)))
+      names.forEach((name, i) => (out = out.replace(`<!--snippet:${name}-->`, () => rendered[i]!)))
       return out
     },
   }

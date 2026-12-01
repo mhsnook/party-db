@@ -654,9 +654,12 @@ function isConstraintError(e: unknown): boolean {
 }
 
 // best-effort: pull the offending constraint out of a SQLite error message like
-// "UNIQUE constraint failed: todos.id". Absent on non-constraint errors. workerd
-// appends ": SQLITE_CONSTRAINT …" to that message, so the name stops at a colon.
+// "UNIQUE constraint failed: todos.id". Absent on non-constraint errors. The kind
+// can be two words ("NOT NULL", "FOREIGN KEY", which names no target), and
+// workerd appends ": SQLITE_CONSTRAINT …" after the target.
 function constraintOf(e: unknown): { constraint?: string } {
-  const m = /(\w+) constraint failed: ([^\s:,]+)/i.exec(messageOf(e))
-  return m ? { constraint: `${m[1].toUpperCase()}: ${m[2]}` } : {}
+  const m = /(NOT NULL|FOREIGN KEY|PRIMARY KEY|UNIQUE|CHECK) constraint failed(?:: (.+?))?(?=: SQLITE_|$)/i.exec(messageOf(e))
+  if (!m) return {}
+  const kind = m[1]!.toUpperCase()
+  return { constraint: m[2] ? `${kind}: ${m[2]}` : kind }
 }

@@ -22,6 +22,10 @@ const OBSERVER = 'observer'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const keyOf = (batches: WriteBatch[]) => String(batches[0]?.ops[0]?.value?.id ?? '')
+// Only a well-formed body is traced; anything else goes to the core untouched,
+// which answers it with a 400.
+const isBatches = (body: unknown): body is WriteBatch[] =>
+  Array.isArray(body) && body.every((b) => typeof b === 'object' && b !== null && Array.isArray((b as WriteBatch).ops))
 
 // The rows every new room starts with, committed by the room itself.
 const SEED: WriteBatch[] = [
@@ -138,10 +142,16 @@ abstract class DemoRoom extends PartyDbServer {
     }
   }
 
+  // Only an idle room is deleted. Wiping a room with sockets open would leave
+  // each client's cursor ahead of the fresh _oplog, and a cursor ahead of the
+  // log replays as an empty delta, not a reset.
   async onAlarm() {
-    for (const conn of this.getConnections()) conn.close(1000, 'demo room expired')
+    if (!this.getConnections()[Symbol.iterator]().next().done) {
+      await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS)
+      return
+    }
+    await this.ctx.storage.deleteAlarm()
     await this.ctx.storage.deleteAll()
-    this.ctx.abort('demo room expired')
   }
 
   async getConnectionTags(conn: Connection, ctx: ConnectionContext): Promise<string[]> {
@@ -151,12 +161,11 @@ abstract class DemoRoom extends PartyDbServer {
 
   async onRequest(req: Request): Promise<Response> {
     if (!this.observed()) return super.onRequest(req)
-    let body: WriteBatch[]
-    try {
-      body = (await req.clone().json()) as WriteBatch[]
-    } catch {
-      return super.onRequest(req)
-    }
+    const body: unknown = await req
+      .clone()
+      .json()
+      .catch(() => null)
+    if (!isBatches(body)) return super.onRequest(req)
     const key = keyOf(body)
     const from = identityOf(req)?.claims?.sub
     const first = body[0]

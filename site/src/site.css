@@ -220,7 +220,8 @@ footer a:first-child { margin-left: 0; }
 /* additions for the live demo */
 html { padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); }
 body { margin: 0; }
-.seg button:disabled { color: var(--faint); cursor: not-allowed; }
+.seg button:disabled, .try:disabled { color: var(--faint); cursor: not-allowed; }
+.try:disabled:hover { color: var(--faint); border-color: var(--line-2); }
 .error { margin: 0; font: .75rem var(--font-mono); color: var(--reject); border: 1px solid color-mix(in srgb, var(--reject) 40%, transparent); background: color-mix(in srgb, var(--reject) 8%, transparent); border-radius: 7px; padding: .4rem .6rem; }
 .code pre.shiki { background: transparent !important; }
 .code pre.shiki code { font-family: var(--font-mono); }
