@@ -82,8 +82,8 @@ Same as rdbms, with no D1 option.
 
 Both are connected, but their `wrangler.jsonc` has no `assets` block, so each
 deploy puts only the room (`/parties/*`) online. Their Workers Builds still runs
-`pnpm build`, and `wrangler deploy` ignores the `dist/` it produces. Their page runs only under `pnpm dev`, where Vite serves it
-and proxies `/parties` to the worker. To deploy the page as well, add
+`pnpm build`, and `wrangler deploy` ignores the `dist/` it produces. Their page
+runs only under `pnpm dev`, where Vite serves it and proxies `/parties` to the worker. To deploy the page as well, add
 `"assets": { "directory": "./dist" }` to `wrangler.jsonc`, as the other examples do.
 
 ## Deploying by hand
