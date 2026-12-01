@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- **A removed collection's history no longer replays (#66).** Its `_oplog` entries
+  outlive it, and a connect with `?since` used to send them to every client,
+  anonymous ones included, whatever the collection's read policy had been. A batch
+  on a channel the room does not serve is now never sent. The entries still sit in
+  the `_oplog` until compaction ages them out.
+
 ## 2026-11-25 - v0.2.0
 
 Access policies can name roles. A verb's policy can be a grant, met by the row's
