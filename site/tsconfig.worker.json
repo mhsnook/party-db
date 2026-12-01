@@ -1,7 +1,6 @@
 {
-  // the worker half: the rooms (server.ts) and the server snippet. It targets
-  // the Cloudflare Workers runtime, so it uses @cloudflare/workers-types and no
-  // DOM lib, the mirror of the repo's tsconfig.server.json.
+  // the server snippet. It targets the Cloudflare Workers runtime, so it uses
+  // @cloudflare/workers-types and no DOM lib, the mirror of tsconfig.server.json.
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
@@ -14,5 +13,5 @@
     "skipLibCheck": true,
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/server.ts", "src/collections.ts", "src/trace.ts", "src/migrations", "src/env.d.ts", "src/snippets/server.ts"]
+  "include": ["src/snippets/server.ts", "src/snippets/collections.ts"]
 }

@@ -1,18 +1,7 @@
 {
-  // the site's own Worker: the static homepage (dist/) plus the demo rooms, on :8787
+  // The homepage is static assets only: the demo simulates its room in the browser.
   "name": "party-db-site",
-  "main": "src/server.ts",
-  "dev": { "ip": "127.0.0.1" },
   "compatibility_date": "2026-01-01",
-  "assets": { "directory": "./dist" },
-  "durable_objects": {
-    "bindings": [
-      { "name": "SqliteRoom", "class_name": "SqliteRoom" },
-      { "name": "BlobRoom", "class_name": "BlobRoom" }
-    ]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SqliteRoom", "BlobRoom"] }],
-  // party-db is imported from ../../src, so its `partyserver` import resolves from
-  // the repo root, which a builder that installs only this directory never creates.
-  "alias": { "partyserver": "./node_modules/partyserver" }
+  "dev": { "ip": "127.0.0.1" },
+  "assets": { "directory": "./dist" }
 }

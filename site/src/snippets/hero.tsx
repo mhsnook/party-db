@@ -1,6 +1,6 @@
 import { useLiveQuery } from '@tanstack/react-db'
 import { createPartyDb, partyTransport } from '../../../src/client/index.ts'
-import { notes, todos } from '../collections.ts'
+import { notes, todos } from './collections.ts'
 
 declare const host: string, id: string, me: string
 // ---

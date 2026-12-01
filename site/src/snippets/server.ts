@@ -1,6 +1,6 @@
 import { routePartykitRequest } from 'partyserver'
 import { PartyDbServer, getTokenFromRequest, type WriteIdentity } from '../../../src/server/index.ts'
-import { notes, todos } from '../collections.ts'
+import { notes, todos } from './collections.ts'
 
 declare function verify(token: string | null): Promise<WriteIdentity | null>
 // ---

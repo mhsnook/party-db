@@ -1,5 +1,5 @@
 import { createPartyDb, partyTransport } from '../../../src/client/index.ts'
-import { notes, todos } from '../collections.ts'
+import { notes, todos } from './collections.ts'
 
 declare const token: () => string | undefined
 // ---

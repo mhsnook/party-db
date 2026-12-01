@@ -1,10 +1,6 @@
-import { accessFor } from '../../../src/schema.ts'
-import { notes, todos } from '../collections.ts'
-import { PACE_MS, type TraceEvent } from '../trace.ts'
+import { PACE_MS, type TraceEvent } from './room.ts'
+import { NAME, USER, type ClientId } from './store.ts'
 
-export type ClientId = 'A' | 'B'
-export const USER: Record<ClientId, string> = { A: 'ana', B: 'bo' }
-export const NAME: Record<ClientId, string> = { A: 'Ana', B: 'Bo' }
 const CLIENT_OF: Record<string, ClientId> = { ana: 'A', bo: 'B' }
 
 const COLOR = { write: '#a48bff', commit: '#35d0b8', fan: '#f6b94a', reject: '#ff6f8a', idle: '#4f606c' }
@@ -139,14 +135,6 @@ export class Animator {
     if (!queue.length) this.flights.delete(flight.key)
   }
 
-  // The page calls this when the write's transaction settles. A write the room
-  // never traced (no observer connected yet) would otherwise stay queued, and
-  // the next write on that row would be drawn as this one. The delay lets a
-  // trace that arrives after the settle still find its flight.
-  settled(client: ClientId, key: string) {
-    const flight = this.flights.get(key)?.find((f) => f.client === client)
-    if (flight) setTimeout(() => this.finish(flight), PACE_MS * 5)
-  }
 
   onTrace(event: TraceEvent) {
     // A row can have writes from both clients in flight. `arrive` names the
@@ -166,7 +154,7 @@ export class Animator {
           this.log('w', 'auth', `token → sub: ${short(event.from)}`)
           await this.travel('s1', COLOR.write)
           this.light('gate', COLOR.write, 1200)
-          this.log('w', 'gate', `${event.channel}.${event.verb}: ${policyOf(event.channel, event.verb)}`)
+          this.log('w', 'gate', `${event.channel}.${event.verb}: ${event.policy}`)
         })
         break
       case 'sql':
@@ -256,19 +244,4 @@ export class Animator {
     this.separator()
     this.log('n', 'room', text)
   }
-}
-
-const COLLECTIONS = { todos, notes }
-const MEANS: Record<string, string> = {
-  public: 'anyone',
-  authed: 'any signed-in writer',
-  owner: "only the row's owner",
-  none: 'nobody',
-}
-
-function policyOf(channel: string, verb: string): string {
-  const collection = COLLECTIONS[channel as keyof typeof COLLECTIONS]
-  if (!collection || !['read', 'insert', 'update', 'delete'].includes(verb)) return 'unknown collection'
-  const policy = accessFor(collection, verb as 'insert')
-  return typeof policy === 'string' ? `'${policy}' → ${MEANS[policy]}` : JSON.stringify(policy)
 }

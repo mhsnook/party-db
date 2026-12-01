@@ -1,12 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { useLiveQuery } from '@tanstack/react-db'
-import { WriteError } from '../../../src/client/index.ts'
-import type { Item } from '../collections.ts'
-import { Animator, NAME, USER, short, type ClientId } from './animator.ts'
-import { sessionFor, type Mode, type Session } from './session.ts'
-
-type Channel = 'todos' | 'notes'
-type Row = Item & { channel: Channel }
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { Animator, short } from './animator.ts'
+import type { Channel, Mode } from './room.ts'
+import { DemoSession, NAME, USER, type ClientId, type Item } from './store.ts'
 
 const DB_LABEL: Record<Mode, { name: string; sub: string }> = {
   sqlite: { name: 'SQLite', sub: 'your tables' },
@@ -17,7 +12,7 @@ const LONG_TITLE = 'Hang the lanterns from the ceiling beams, alternating colour
 
 export function Demo() {
   const [mode, setMode] = useState<Mode>('sqlite')
-  const session = useMemo(() => sessionFor(mode), [mode])
+  const session = useMemo(() => new DemoSession(mode), [mode])
   const svgRef = useRef<SVGSVGElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
   const [animator, setAnimator] = useState<Animator | null>(null)
@@ -29,17 +24,22 @@ export function Demo() {
 
   useEffect(() => {
     if (!animator) return
-    animator.note(`room ${session.room} on ${mode === 'sqlite' ? 'DO SQLite' : 'Blob'}: todos (public reads) and notes (owner only)`)
-    return session.onTrace((event) => animator.onTrace(event))
+    animator.note(`room on ${mode === 'sqlite' ? 'DO SQLite' : 'Blob'}: todos (public reads) and notes (owner only)`)
+    return session.room.onTrace((event) => animator.onTrace(event))
   }, [animator, session, mode])
 
   // one write on first load, so the page shows the round trip without a click
   useEffect(() => {
     if (!animator || autoplayed.current) return
     autoplayed.current = true
-    const t = setTimeout(() => write(animator, session, 'A', 'todos', 'Pick up the cake'), 1400)
+    const t = setTimeout(() => insert(animator, session, 'A', 'todos', 'Pick up the cake'), 1400)
     return () => clearTimeout(t)
   }, [animator, session])
+
+  const tickAnas = () => {
+    const target = session.find('B', (item) => item.channel === 'todos' && item.owner_id === 'ana')
+    if (animator && target) toggle(animator, session, 'B', target)
+  }
 
   return (
     <>
@@ -53,16 +53,16 @@ export function Demo() {
             <button type="button" aria-pressed={mode === 'sqlite'} onClick={() => setMode('sqlite')}>
               DO SQLite
             </button>
-            <button type="button" disabled title="Runs the same wire against your own D1 database. Not hosted in this demo.">
+            <button type="button" disabled title="The same wire runs against your own D1 database.">
               D1
             </button>
-            <button type="button" disabled title="Runs the same wire against your own Postgres. Not hosted in this demo.">
+            <button type="button" disabled title="The same wire runs against your own Postgres.">
               Postgres
             </button>
           </div>
         </div>
         <div className="tries">
-          <button type="button" className="try" onClick={() => animator && tickOthers(animator, session)}>
+          <button type="button" className="try" onClick={tickAnas}>
             Bo ticks Ana's todo
           </button>
           <button
@@ -70,22 +70,22 @@ export function Demo() {
             className="try"
             disabled={mode === 'blob'}
             title={mode === 'blob' ? 'The Blob room has no table, so no CHECK constraint to refuse it.' : undefined}
-            onClick={() => animator && write(animator, session, 'A', 'todos', LONG_TITLE)}
+            onClick={() => animator && insert(animator, session, 'A', 'todos', LONG_TITLE)}
           >
             Ana sends a title the table refuses
           </button>
-          <button type="button" className="try" onClick={() => animator && write(animator, session, 'A', 'notes', 'Cake is in the back fridge')}>
+          <button type="button" className="try" onClick={() => animator && insert(animator, session, 'A', 'notes', 'Cake is in the back fridge')}>
             Ana writes a private note
           </button>
         </div>
       </div>
 
       <div className="stage">
-        <ClientPane key={`A-${mode}`} client="A" session={session} animator={animator} />
+        <ClientPane client="A" session={session} animator={animator} />
         <div className="pipe">
           <Pipeline svgRef={svgRef} mode={mode} />
         </div>
-        <ClientPane key={`B-${mode}`} client="B" session={session} animator={animator} />
+        <ClientPane client="B" session={session} animator={animator} />
         <div className="logbox">
           <div className="log" ref={logRef} aria-live="polite" />
         </div>
@@ -94,94 +94,34 @@ export function Demo() {
   )
 }
 
-function write(animator: Animator, session: Session, client: ClientId, channel: Channel, title: string) {
-  const id = crypto.randomUUID()
-  const value = { id, title, done: false, owner_id: USER[client] }
-  animator.send(client, id, `db.${channel}.insert({ title: ${short(title)} })`)
-  const tx = session.clients[client].db[channel].insert(value)
-  report(animator, client, id, tx.isPersisted.promise)
+function insert(animator: Animator, session: DemoSession, client: ClientId, channel: Channel, title: string) {
+  const row = { id: crypto.randomUUID(), title, done: false, owner_id: USER[client] }
+  animator.send(client, row.id, `db.${channel}.insert({ title: ${short(title)} })`)
+  void session.write(client, { channel, verb: 'insert', row, changes: row })
 }
 
-function toggle(animator: Animator, session: Session, client: ClientId, item: Row) {
-  animator.send(client, item.id, `db.${item.channel}.update(${short(item.id)}, { done: ${!item.done} })`)
-  const tx = session.clients[client].db[item.channel].update(item.id, (draft) => {
-    draft.done = !draft.done
-  })
-  report(animator, client, item.id, tx.isPersisted.promise)
+function toggle(animator: Animator, session: DemoSession, client: ClientId, item: Item) {
+  const { channel, pending: _pending, ...current } = item
+  const row = { ...current, done: !current.done }
+  animator.send(client, row.id, `db.${channel}.update(${short(row.id)}, { done: ${row.done} })`)
+  void session.write(client, { channel, verb: 'update', row, changes: { done: row.done } })
 }
 
-function tickOthers(animator: Animator, session: Session) {
-  const target = [...session.clients.B.db.todos.values()].find((t) => t.owner_id === 'ana')
-  if (target) toggle(animator, session, 'B', { ...target, channel: 'todos' })
-}
-
-// The panes show which rows are still waiting on the room, and why a write was
-// refused, so the page follows each transaction until it settles.
-const pending = new Set<string>()
-const listeners = new Set<(client: ClientId, error?: string) => void>()
-const notify = (client: ClientId, error?: string) => {
-  for (const l of listeners) l(client, error)
-}
-
-function report(animator: Animator, client: ClientId, key: string, persisted: Promise<unknown>) {
-  pending.add(`${client}:${key}`)
-  notify(client)
-  persisted.then(
-    () => {
-      pending.delete(`${client}:${key}`)
-      animator.settled(client, key)
-      notify(client)
-    },
-    (e: unknown) => {
-      pending.delete(`${client}:${key}`)
-      animator.settled(client, key)
-      const error =
-        e instanceof WriteError ? `${e.status} · ${e.constraint ?? e.message}` : e instanceof Error ? e.message : 'write failed'
-      notify(client, error)
-    },
-  )
-}
-
-function ClientPane({ client, session, animator }: { client: ClientId; session: Session; animator: Animator | null }) {
-  const { db } = session.clients[client]
+function ClientPane({ client, session, animator }: { client: ClientId; session: DemoSession; animator: Animator | null }) {
   const [title, setTitle] = useState('')
   const [channel, setChannel] = useState<Channel>('todos')
-  const [error, setError] = useState<string | null>(null)
-
-  const { data: todoRows } = useLiveQuery((q) => q.from({ t: db.todos }), [db])
-  const { data: noteRows } = useLiveQuery((q) => q.from({ n: db.notes }), [db])
-  const items: Row[] = [
-    ...todoRows.map((t) => ({ ...t, channel: 'todos' as const })),
-    ...noteRows.map((n) => ({ ...n, channel: 'notes' as const })),
-  ]
-
-  const [, rerender] = useState(0)
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const listener = (c: ClientId, message?: string) => {
-      if (c !== client) return
-      rerender((n) => n + 1)
-      if (!message) return
-      setError(message)
-      clearTimeout(timer)
-      timer = setTimeout(() => setError(null), 5000)
-    }
-    listeners.add(listener)
-    return () => {
-      listeners.delete(listener)
-      clearTimeout(timer)
-    }
-  }, [client])
+  useSyncExternalStore(session.subscribe, session.getVersion)
+  const items = session.items(client)
+  const error = session.error(client)
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const value = title.trim()
     if (!value || !animator) return
-    write(animator, session, client, channel, value)
+    insert(animator, session, client, channel, value)
     setTitle('')
   }
 
-  const user = USER[client]
   return (
     <div className={`client ${client.toLowerCase()}`} data-testid={`client-${client}`}>
       <header>
@@ -189,13 +129,11 @@ function ClientPane({ client, session, animator }: { client: ClientId; session: 
           <span className="avatar">{client}</span>
           {NAME[client]}
         </div>
-        <span className="conn">{user}</span>
+        <span className="conn">{USER[client]}</span>
       </header>
       <ul className="list">
-        {items.map((item) => {
-          const waiting = pending.has(`${client}:${item.id}`)
-          return (
-          <li key={`${item.channel}-${item.id}`} className={`row${item.done ? ' done' : ''}${waiting ? ' pending' : ''}`}>
+        {items.map((item) => (
+          <li key={`${item.channel}-${item.id}`} className={`row${item.done ? ' done' : ''}${item.pending ? ' pending' : ''}`}>
             <input
               type="checkbox"
               id={`cb-${client}-${item.id}`}
@@ -207,13 +145,12 @@ function ClientPane({ client, session, animator }: { client: ClientId; session: 
               {item.title}
             </label>
             <span className="meta">
-              {waiting && <span className="pill pending">pending</span>}
+              {item.pending && <span className="pill pending">pending</span>}
               {item.channel === 'notes' && <span className="pill notes">notes</span>}
               <span className="owner">{item.owner_id}</span>
             </span>
           </li>
-          )
-        })}
+        ))}
       </ul>
       {error && (
         <p className="error" role="status">

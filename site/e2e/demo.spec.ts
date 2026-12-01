@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
-// The homepage demo: two clients, Ana and Bo, on one real room per visit. The
-// room pauses at each step for the animation, so a write takes a few seconds.
+// The homepage demo: two clients, Ana and Bo, on a room simulated in the page.
+// The room pauses at each step for the animation, so a write takes a few seconds.
 test.setTimeout(60_000)
 
 test('a write syncs, a stranger is refused, and a private note stays private', async ({ page }) => {

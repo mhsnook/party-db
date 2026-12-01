@@ -1,7 +1,7 @@
 {
-  // the browser half: the demo and the page's client snippets. The worker files
-  // target the workers runtime, whose types clash with the DOM's, so
-  // tsconfig.worker.json checks those. `pnpm typecheck` runs both.
+  // the browser half: the demo and the page's client snippets. The server snippet
+  // targets the workers runtime, whose types clash with the DOM's, so
+  // tsconfig.worker.json checks it. `pnpm typecheck` runs both.
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
@@ -16,5 +16,5 @@
     "types": ["vite/client"]
   },
   "include": ["src"],
-  "exclude": ["src/server.ts", "src/env.d.ts", "src/snippets/server.ts"]
+  "exclude": ["src/snippets/server.ts"]
 }

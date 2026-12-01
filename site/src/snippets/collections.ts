@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { definePartyCollection } from '../../src/index.ts'
+import { definePartyCollection } from '../../../src/index.ts'
 
 // todos and notes share one row shape
 const itemSchema = z.object({
