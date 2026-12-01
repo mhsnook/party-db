@@ -591,31 +591,32 @@ stateDiagram-v2
 ## Edges the machines leave open
 
 These are the cases I found no transition for. Each states what the code does today.
-`test/state-machine-edges.test.ts` asserts the behavior we want for edges 1, 2, 4 and 5,
-so those tests fail until each edge is closed. Edge 3 is pinned as passing in
-`test/party-transport.test.ts`.
+`test/state-machine-edges.test.ts` asserts the behavior we want for edges 1, 2, 4 and 5.
+Each of those tests is marked `it.fails`: it passes while the edge is open, and fails the
+suite once the edge is closed. Edge 3 is pinned as passing in
+`test/party-transport.test.ts`. The fixes are tracked in the v0.3 milestone.
 
-1. **A cursor ahead of the room's head.** If the room's `_oplog` restarts below a
+1. **A cursor ahead of the room's head** (#83). If the room's `_oplog` restarts below a
    client's cursor (the DO's storage was wiped, or a D1 or Postgres database was
    restored), `replaySince` serves that cursor as an empty delta. Neither floor check
    compares `since` with `max`. The client keeps its old rows. Its `received` and its
    tracker marks never move down, so later seqs below the old cursor settle writes
    at once, and the next reconnect sends the old cursor again.
-2. **A stale reconnect on a tail collection.** A `snapshot: false` collection gets an
+2. **A stale reconnect on a tail collection** (#79). A `snapshot: false` collection gets an
    empty `reset` frame on a stale-cursor reconnect. A public one is in `tailChannels`,
    so `SyncClient.apply` turns that frame into a non-reset and the collection keeps
    its rows, including rows the gap deleted. A non-public one truncates and loses the
    rows it tailed. The `tailChannels` rule was written for the reset case; it also
    runs on every stale reconnect. Neither outcome is a full picture, and the two
    kinds fail in opposite directions.
-3. **AuthClosed has an exit.** The README says a 1008 socket "is down for good".
+3. **AuthClosed has an exit** (#85). The README says a 1008 socket "is down for good".
    `reset()` calls `transport.reconnect()`, and PartySocket's `reconnect` redials
    after a 1008. This is the re-auth path, but the README doesn't document it as one. It
    is also the only exit: an app whose token merely expired has no way to redial and
    keep its cursor.
-4. **A slice fold is sticky.** Once machine 12 folds a channel to whole, the client
+4. **A slice fold is sticky** (#86). Once machine 12 folds a channel to whole, the client
    never sends a whole-channel unsubscribe for it (it never subscribed whole). The
    socket gets that whole channel until it reconnects. This follows the "fail toward
    sending too much" rule, at a bandwidth cost.
-5. **Re-register frames are not coalesced.** Architecture §8a already names this: a
+5. **Re-register frames are not coalesced** (#87). Architecture §8a already names this: a
    client that re-registers in a loop queues full-table reads ahead of writes.

@@ -1,7 +1,8 @@
 // The edges docs/state-machines.md lists as open: cases no transition covers.
-// Each test asserts the behavior we want, so each one fails until its edge is
-// closed. Edge 3 (a 1008 socket redials on reset) is the intended re-auth path and
-// is pinned as passing in party-transport.test.ts instead.
+// Each test asserts the behavior we want and is marked `it.fails`: it passes while
+// the edge is open, and fails the suite the day the edge is closed. When that
+// happens, change it to `it`. Edge 3 is the intended re-auth path, pinned as
+// passing in party-transport.test.ts instead.
 
 import { describe, it, expect, vi } from 'vitest'
 import { z } from 'zod'
@@ -83,7 +84,7 @@ function loopback(collections: PartyCollection<any>[], oplogRetention = 0) {
 
 const keysOf = (collection: { keys: () => Iterable<unknown> }) => [...collection.keys()].map(String).sort()
 
-describe('edge 1: a cursor ahead of the room', () => {
+describe('edge 1: a cursor ahead of the room (#83)', () => {
   const todos = definePartyCollection<Row, 'todos'>({ name: 'todos', key: 'id' })
 
   async function connectedWithThreeRows() {
@@ -97,7 +98,15 @@ describe('edge 1: a cursor ahead of the room', () => {
     return { lb, party }
   }
 
-  it('reloads when the room restarted below the cursor', async () => {
+  it('harness: an ordinary reconnect replays the delta', async () => {
+    const { lb, party } = await connectedWithThreeRows()
+    lb.drop()
+    await lb.write(insert('todos', 'd'))
+    await lb.dial()
+    expect(keysOf(party.db.todos)).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it.fails('reloads when the room restarted below the cursor', async () => {
     const { lb, party } = await connectedWithThreeRows()
     lb.drop()
     await lb.boot()
@@ -106,7 +115,7 @@ describe('edge 1: a cursor ahead of the room', () => {
     expect(keysOf(party.db.todos)).toEqual(['z'])
   })
 
-  it('reloads when the restarted room has already written past the cursor', async () => {
+  it.fails('reloads when the restarted room has already written past the cursor', async () => {
     const { lb, party } = await connectedWithThreeRows()
     lb.drop()
     await lb.boot()
@@ -116,7 +125,7 @@ describe('edge 1: a cursor ahead of the room', () => {
   })
 })
 
-describe('edge 2: a public snapshot: false collection across a gap', () => {
+describe('edge 2: a public snapshot: false collection across a gap (#79)', () => {
   const feed = definePartyCollection<Row, 'feed'>({ name: 'feed', key: 'id', snapshot: false })
 
   async function tailing(oplogRetention = 0) {
@@ -130,7 +139,13 @@ describe('edge 2: a public snapshot: false collection across a gap', () => {
     return { lb, party }
   }
 
-  it('does not keep a row the gap deleted after a stale-cursor reconnect', async () => {
+  it('harness: the collection tails writes', async () => {
+    const { lb, party } = await tailing()
+    await lb.write(insert('feed', 'f2'))
+    expect(keysOf(party.db.feed)).toEqual(['f1', 'f2'])
+  })
+
+  it.fails('does not keep a row the gap deleted after a stale-cursor reconnect', async () => {
     const { lb, party } = await tailing(2)
     lb.drop()
     await lb.write(remove('feed', 'f1'))
@@ -140,7 +155,7 @@ describe('edge 2: a public snapshot: false collection across a gap', () => {
     expect(keysOf(party.db.feed)).not.toContain('f1')
   })
 
-  it('receives a row written while a reset was redialing', async () => {
+  it.fails('receives a row written while a reset was redialing', async () => {
     const { lb, party } = await tailing()
     party.reset()
     await lb.write(insert('feed', 'f2'))
@@ -196,8 +211,18 @@ async function slicedRoom() {
   }
 }
 
-describe('edge 4: a folded slice subscription', () => {
-  it('stops sending the channel once the socket has unsubscribed every slice it folded', async () => {
+describe('edge 4: a folded slice subscription (#86)', () => {
+  it('harness: an unfolded socket stops getting a slice it unsubscribed', async () => {
+    const r = await slicedRoom()
+    const s = await r.connect('s')
+    await r.frame(s, { subscribe: 'comments', slice: 't0' })
+    await r.frame(s, { unsubscribe: 'comments', slice: 't0' })
+    s.frames.length = 0
+    await r.write([{ channel: 'comments', ops: [{ type: 'insert', value: { id: 'c1', thread_id: 't0' } }] }])
+    expect(s.frames).toEqual([])
+  })
+
+  it.fails('stops sending the channel once the socket has unsubscribed every slice it folded', async () => {
     const r = await slicedRoom()
     const s = await r.connect('s')
     const threads = Array.from({ length: MAX_SUBSCRIPTIONS + 1 }, (_, i) => `t${i}`)
@@ -209,8 +234,16 @@ describe('edge 4: a folded slice subscription', () => {
   })
 })
 
-describe('edge 5: repeated re-register frames', () => {
-  it('reads one snapshot for two subscribes to the same channel in flight on one socket', async () => {
+describe('edge 5: repeated re-register frames (#87)', () => {
+  it('harness: one subscribe reads one snapshot', async () => {
+    const r = await slicedRoom()
+    const s = await r.connect('s')
+    r.snapshot.mockClear()
+    await r.frame(s, { subscribe: 'notes' })
+    expect(r.snapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it.fails('reads one snapshot for two subscribes to the same channel in flight on one socket', async () => {
     const r = await slicedRoom()
     const s = await r.connect('s')
     r.snapshot.mockClear()
