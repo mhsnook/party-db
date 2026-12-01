@@ -108,6 +108,7 @@ userspace, shipped without ceremony.
 | --- | --- |
 | `README.md` | the user-facing pitch, both setup snippets, and a per-file table of `src/` |
 | `site/` | the homepage: a static page with a simulated demo, deployed as its own Worker |
+| `docs/deploying.md` | how each app and the homepage deploy, and when a push to `main` builds them |
 | `docs/architecture.md` | the decision record — 14 settled decisions, each with its why, plus the roadmap |
 | `docs/state-machines.md` | the 15 implicit state machines, client and server: states, transitions, where each one's state lives |
 | `docs/unspecified.md` | open questions and modes we describe but have not built |

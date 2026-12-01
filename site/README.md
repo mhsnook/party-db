@@ -51,8 +51,5 @@ app's worker. Here it only serves `dist/`.
 
 ## Deploy
 
-```bash
-pnpm deploy:cf
-```
-
-This builds the page and deploys it as a Worker with static assets only.
+See [`docs/deploying.md`](../docs/deploying.md). The site deploys as a Worker with
+static assets only.

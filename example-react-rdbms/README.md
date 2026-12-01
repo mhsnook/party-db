@@ -154,10 +154,4 @@ through `wrangler login`). To deploy on **D1** instead, first uncomment the
 `d1_databases` block in `wrangler.jsonc`, run `wrangler d1 create
 party-db-example-rdbms`, and paste the returned id in before deploying.
 
-To deploy on every push instead, connect the repo in the Cloudflare dashboard as
-a **Worker** (Workers & Pages → Create → Workers → import repository — not a
-Pages project) with:
-
-- **Root directory**: `example-react-rdbms`
-- **Build command**: `pnpm install --dir ../.. && pnpm install && pnpm build`
-- **Deploy command**: `pnpm exec wrangler deploy`
+To deploy on every push to `main`, see [`docs/deploying.md`](../docs/deploying.md).
