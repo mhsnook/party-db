@@ -54,8 +54,8 @@ Why each part is there:
 | `site/` | `party-db-site` | yes, static assets only | nothing | yes |
 | `example-react-rdbms/` | `party-db-example-react-rdbms` | yes | nothing (D1 is optional) | yes |
 | `example-react-polyglot/` | `party-db-example-react-polyglot` | yes | nothing | yes |
-| `example-react/` | `party-db-example-react` | **no** | see below | yes |
-| `example/` | `party-db-example` | **no** | see below | yes |
+| `example-react/` | `party-db-example-react` | yes | nothing | yes |
+| `example/` | `party-db-example` | yes | nothing | yes |
 
 The last column records the dashboard. Every app is connected, so a push to `main`
 that touches an app's watch paths deploys that app.
@@ -80,11 +80,8 @@ Same as rdbms, with no D1 option.
 
 ### `example-react/` and `example/`
 
-Both are connected, but their `wrangler.jsonc` has no `assets` block, so each
-deploy puts only the room (`/parties/*`) online. Their Workers Builds still runs
-`pnpm build`, and `wrangler deploy` ignores the `dist/` it produces. Their page
-runs only under `pnpm dev`, where Vite serves it and proxies `/parties` to the worker. To deploy the page as well, add
-`"assets": { "directory": "./dist" }` to `wrangler.jsonc`, as the other examples do.
+Each Worker serves its Vite build from `dist/` and the room at `/parties/*`. The
+client connects to `location.host`, so the deployed page talks to its own Worker.
 
 ## Deploying by hand
 
