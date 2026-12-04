@@ -1,8 +1,15 @@
 {
-  "extends": "./tsconfig.base.json",
+  // the apps' browser tests and the Playwright config; the library has its own
+  // tsconfigs in packages/party-db
   "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
     "lib": ["ES2022", "DOM"],
     "types": ["node"]
   },
-  "include": ["playwright.config.ts", "example*/e2e", "site/e2e"]
+  "include": ["playwright.config.ts", "apps/*/e2e"]
 }
