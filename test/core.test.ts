@@ -88,6 +88,16 @@ describe('PartyDbCore — composed into a host that cannot subclass', () => {
     expect(current).toHaveLength(0)
   })
 
+  it('never replays the _oplog entries of a collection the room no longer serves (#66)', async () => {
+    const { core, db } = await host()
+    db.prepare(`INSERT INTO _oplog (channel, ops) VALUES (?, ?)`).run('submissions', JSON.stringify([{ type: 'insert', value: { id: 'old', note: 'SECRET' } }]))
+    await core.commit(write('a', 'one'))
+
+    const frames: SequencedBatch[] = []
+    await core.connect((m) => frames.push(JSON.parse(m)), 'https://example.com/parties/main/room?since=0')
+    expect(frames.map((f) => f.channel)).toEqual(['todos'])
+  })
+
   it('rejects an unknown channel 400 and a non-POST 404 without touching the adapter', async () => {
     const { core, broadcasts } = await host()
     const bad = await core.handleWrite(post([{ channel: 'nope', ops: [] }]))
