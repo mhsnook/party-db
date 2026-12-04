@@ -3,7 +3,7 @@
 One `authorize` gates both doors into a room — the socket you open to read
 (`kind: 'connect'`) and the POST you send to write (`kind: 'write'`). "Anyone can
 watch, only some can edit" is one `if`. This is what the
-[RDBMS example](../../example-react-rdbms/) does. ✅
+[RDBMS example](../../apps/example-react-rdbms/) does. ✅
 
 ```ts
 import { PartyDbServer, definePartyCollection, authHooks, bearer, type AuthContext } from 'party-db/server'

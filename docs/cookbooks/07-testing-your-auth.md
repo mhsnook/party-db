@@ -17,7 +17,7 @@ is which tells you what your test can rely on:
 **API — shipped by `party-db/server`, the contract is fixed:**
 
 - `authHooks(authorize)`, `getTokenFromRequest(req)`, `bearer(req)` — functions you import.
-- `Authorize`, `AuthContext`, `AuthDecision`, `AuthKind` — the types your `authorize` is written against; [`WriteReject`](../../src/protocol.ts) — the rejected-write body.
+- `Authorize`, `AuthContext`, `AuthDecision`, `AuthKind` — the types your `authorize` is written against; [`WriteReject`](../../packages/party-db/src/protocol.ts) — the rejected-write body.
 - **Guaranteed behavior:** a request `authHooks` gates and `authorize` rejects is refused at the *lobby*, before the DO wakes — a `401` with **no** WebSocket upgrade on connect, a `401` `WriteReject` on write. Holds for any `authorize` you write.
 - **Token placement:** you write a client that holds a token and a server that reads one, but never the wire between them — that's ours. party-db's client sends the credential (`?token=` on the WS connect, since a browser can't set headers on an upgrade; `Authorization: Bearer` on the POST) and `getTokenFromRequest` reads both. You supply the token's *value* and verify it; you never wire up where it rides.
 

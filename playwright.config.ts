@@ -1,22 +1,27 @@
 import { defineConfig } from '@playwright/test'
 
-// Runs one example app's own browser tests (`<example>/e2e/`) against that app,
-// built from this checkout's `src/`. Every example serves its worker on :8787 and
-// its Vite site on :5173, so one runs at a time: `EXAMPLE=example-react pnpm test:e2e`.
-const example = process.env.EXAMPLE
-if (!example) throw new Error('Set EXAMPLE to an example directory, e.g. EXAMPLE=example-react pnpm test:e2e')
+// Runs one app's own browser tests (`apps/<app>/e2e/`): `APP=example-react pnpm test:e2e`.
+//
+// The tests run the app the way it deploys, against the code npm users get: the
+// library's dist/, the app's Vite build, and `wrangler dev` serving both the page
+// and the Worker on :8787. `pnpm dev` is the other mode, with library source.
+const app = process.env.APP
+if (!app) throw new Error('Set APP to a directory in apps/, e.g. APP=example-react pnpm test:e2e')
+const cwd = `apps/${app}`
 
 export default defineConfig({
-  testDir: `${example}/e2e`,
+  testDir: `${cwd}/e2e`,
   // the tabs in one test share a room, and the tests in one file share a worker
   workers: 1,
   timeout: 30_000,
   reporter: process.env.CI ? 'github' : 'list',
-  use: { baseURL: 'http://127.0.0.1:5173', trace: 'off' },
-  // Each example binds both servers to 127.0.0.1 in its own config (vite.config.ts,
-  // wrangler.jsonc), so this runs the app exactly as `pnpm dev` does.
-  webServer: [
-    { command: 'pnpm dev:worker', cwd: example, port: 8787, stdout: 'pipe', reuseExistingServer: !process.env.CI, timeout: 60_000 },
-    { command: 'pnpm dev:client', cwd: example, url: 'http://127.0.0.1:5173', stdout: 'pipe', reuseExistingServer: !process.env.CI, timeout: 60_000 },
-  ],
+  use: { baseURL: 'http://127.0.0.1:8787', trace: 'off' },
+  webServer: {
+    command: 'pnpm --filter party-db build && pnpm build && pnpm serve',
+    cwd,
+    url: 'http://127.0.0.1:8787',
+    stdout: 'pipe',
+    reuseExistingServer: !process.env.CI,
+    timeout: 120_000,
+  },
 })

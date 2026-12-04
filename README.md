@@ -76,14 +76,14 @@ transparent, RDBMS, and Postgres CRUD.
   codegen, send schema changes over the wire, etc.
 
 
-**Examples:** (the homepage, with a simulated demo, lives in [`site/`](./site/README.md))
+**Examples:** (the homepage, with a simulated demo, lives in [`site/`](./apps/site/README.md))
 
-- [React + RDBMS](./example-react-rdbms/README.md) (structured SQLite/D1 + auth, from Milestone 1)
-- [React · Polyglot](./example-react-polyglot/README.md) (🚧 public catalog + per-user
+- [React + RDBMS](./apps/example-react-rdbms/README.md) (structured SQLite/D1 + auth, from Milestone 1)
+- [React · Polyglot](./apps/example-react-polyglot/README.md) (🚧 public catalog + per-user
 collections — the API-first scaffold for [cookbook 05](./docs/cookbooks/05-public-and-private-collections.md))
-- [React](./example-react/README.md) (`App.tsx` + `server.ts`,
+- [React](./apps/example-react/README.md) (`App.tsx` + `server.ts`,
 `useLiveQuery`, zero-config writes, Milestone 0)
- - [vanilla JS](./example/README.md)
+ - [vanilla JS](./apps/example/README.md)
 
 (Yes, it really is that simple; we're not messing around about "near-zero config".)
 
@@ -527,7 +527,7 @@ you trade for the socket.
 | `pnpm test` | fast node unit suite — no external services |
 | `pnpm test:integration` | the real DO/WebSocket path inside workerd (miniflare) |
 | `pnpm test:pg` | Postgres driver checks (node + workerd lanes) — needs a Postgres |
-| `EXAMPLE=<dir> pnpm test:e2e` | one example app, served and driven in Chromium by its own `e2e/` tests |
+| `APP=<dir> pnpm test:e2e` | one app in `apps/`, built, served and driven in Chromium by its own `e2e/` tests |
 
 The `pnpm test:pg` lane (and the `pg-connect` integration test) talk to a **real
 Postgres** over `PG_URL`. Without it they **skip**, so a plain `pnpm test` /
@@ -546,16 +546,18 @@ pnpm test:pg && pnpm test:integration
 `wal_level=logical` is set from day one — it costs nothing and the v2 WAL story
 ([`postgres-todo.md`](./docs/postgres-todo.md)) needs it.
 
-Each example app has its own browser tests in `<example>/e2e/`, run against this
-checkout's `src/`. `pnpm test:e2e` starts that example's worker and Vite site, then
-opens two or three tabs on the same room. Every example uses ports 8787 and 5173, so
-run them one at a time, after both installs (the root, then the example):
+Each app in `apps/` has its own browser tests in `apps/<app>/e2e/`. They run the app
+the way it deploys: `pnpm test:e2e` builds party-db and the app, serves both the page
+and the Worker with `wrangler dev` on :8787, then opens two or three tabs on the
+same room. Every app uses port 8787, so run them one at a time:
 
 ```sh
-EXAMPLE=example-react pnpm test:e2e
+APP=example-react pnpm test:e2e
 ```
 
 ## Files
+
+Paths are relative to `packages/party-db/`.
 
 | File | Role |
 | --- | --- |
