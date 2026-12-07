@@ -11,6 +11,21 @@ The core promise we're trying to deliver for users (developers building local-fi
 
 The core philosophy for how we design our human-facing (user-facing/dev-facing) APIs is this: **the Tanstack DB API is the only API you should need to know**. That means that a transaction you open up on the client should be sent to the server and run identically on the server with no new config.
 
+## Repo layout
+
+A pnpm workspace with one install at the root:
+
+- `packages/party-db/` — the library, published to npm as `party-db`. Every `src/` and
+  `test/` path in this file is relative to it.
+- `apps/` — the four example apps and the homepage (`apps/site/`). Each depends on
+  `party-db` through `workspace:*` and imports it by its package name.
+
+The apps resolve party-db two ways. `vite dev` and `wrangler dev` (`pnpm dev`) turn on
+the `party-db:source` export condition and load the library's TypeScript source.
+Every build, typecheck and browser test uses the package's `exports` as npm users get
+them: `dist/` and its `.d.ts` files. So build the library (`pnpm build` at the root)
+before typechecking or building an app.
+
 ## Architecture: one write, end to end
 
 Every seam a write crosses, in order. Grep the named symbol to land in the right file.
@@ -107,7 +122,8 @@ userspace, shipped without ceremony.
 | Read this | For |
 | --- | --- |
 | `README.md` | the user-facing pitch, both setup snippets, and a per-file table of `src/` |
-| `site/` | the homepage: a static page with a simulated demo, deployed as its own Worker |
+| `apps/site/` | the homepage: a static page with a simulated demo, deployed as its own Worker |
+| `docs/deploying.md` | how each app and the homepage deploy, and when a push to `main` builds them |
 | `docs/architecture.md` | the decision record — 14 settled decisions, each with its why, plus the roadmap |
 | `docs/state-machines.md` | the 15 implicit state machines, client and server: states, transitions, where each one's state lives |
 | `docs/unspecified.md` | open questions and modes we describe but have not built |
@@ -168,17 +184,18 @@ Four files hold the whole contract. Read them before changing anything under `sr
 | `pnpm test` | fast node unit suite (`test/*.test.ts`) — no external service |
 | `pnpm test:integration` | the real DO, SQLite, and WebSocket path inside workerd (`test/integration/`) |
 | `pnpm test:pg` | Postgres driver lane (`test/pg/`) — skips unless `PG_URL` is set |
-| `EXAMPLE=<example> pnpm test:e2e` | that example's own browser tests (`<example>/e2e/`): its worker + Vite site, driven in Chromium |
-| `pnpm typecheck` | four tsconfigs: client, server, integration, and the examples' e2e tests |
-| `pnpm build` | client and server builds into `dist/` |
-| `cd <example> && pnpm typecheck` | one example's two halves: browser tsconfig + workers tsconfig |
-| `cd <example> && pnpm build` | that example's site (vite) — run before `build:worker`, which needs `dist/` |
-| `cd <example> && pnpm build:worker` | bundles that example's worker exactly as a deploy would, without deploying |
+| `APP=<app> pnpm test:e2e` | that app's own browser tests (`apps/<app>/e2e/`): builds party-db and the app, serves both with `wrangler dev`, drives Chromium |
+| `pnpm typecheck` | the library's three tsconfigs (client, server, integration), then the apps' e2e tests |
+| `pnpm build` | the library's client and server builds into `packages/party-db/dist/` |
+| `cd apps/<app> && pnpm typecheck` | one app's two halves: browser tsconfig + workers tsconfig (needs the library built) |
+| `cd apps/<app> && pnpm build` | that app's site (vite) — run before `build:worker`, which needs `dist/` |
+| `cd apps/<app> && pnpm build:worker` | bundles that app's worker exactly as a deploy would, without deploying |
+| `cd apps/<app> && pnpm dev` | that app on library source: Vite on :5173, the worker on :8787 |
 
-`site/` is the homepage. Its demo simulates a room in the browser, so it never runs
+`apps/site/` is the homepage. Its demo simulates a room in the browser, so it never runs
 party-db and is not a library check: if `site` fails in CI, the site is broken, not the
-library. Its code samples are real files (`site/src/snippets/`) typechecked against
-`../src`, so a sample that drifts from the API fails the site's `pnpm typecheck`.
+library. Its code samples are real files (`apps/site/src/snippets/`) typechecked against
+party-db, so a sample that drifts from the API fails the site's `pnpm typecheck`.
 
 There is no lint gate yet (#75). The `test:pg` lane and `test/integration/pg-connect.test.ts`
 need a real Postgres at `PG_URL`; without it they skip, so `pnpm test` stays green with no Docker.
@@ -186,14 +203,13 @@ The README's Testing section has the `docker run` line CI uses.
 
 **The examples are the userspace gate.** Nothing in `test/` sits outside the public surface,
 so the four example apps are the only thing that compiles party-db the way an app does —
-importing it from `../../src`. CI typechecks, builds AND runs all four (the `examples` job,
-which also runs `site/`);
+importing the built package by name, through its `exports`. CI typechecks, builds AND runs
+all four (the `examples` job, which also runs `apps/site/`);
 v0.0.2 shipped a broken `example-react-polyglot` because it did neither. Typecheck catches
 the source; the two builds catch what tsc never reads — `vite.config.ts`, `wrangler.jsonc`,
-and how a dependency resolves for the browser and for the workers runtime. Two rules when you touch them: run BOTH
-installs (root first, then the example — an example resolves its own deps, but the `../../src`
-files it imports resolve theirs from the ROOT `node_modules`), and keep every example inside
-the library's declared `peerDependencies`. An example pinned outside that range is an example
+and how a dependency resolves for the browser and for the workers runtime. One rule when
+you touch them: keep every example inside the library's declared `peerDependencies`;
+pnpm warns at install when one falls outside. An example pinned outside that range is an example
 built against a party-db nobody can install.
 
 ## Writing style for Humans

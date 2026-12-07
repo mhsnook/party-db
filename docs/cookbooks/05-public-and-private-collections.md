@@ -21,7 +21,7 @@ but it's enough to run this whole app — even on SQLite in a Durable Object.
 > [`architecture.md`](../architecture.md) §17. Two parts of this recipe are still ahead
 > of the code, and each is marked where it appears: the owner column is not yet optional
 > on the insert *type*, and ownership by claims other than `sub` is not built. A runnable
-> version lives in [`example-react-polyglot`](../../example-react-polyglot/).
+> version lives in [`example-react-polyglot`](../../apps/example-react-polyglot/).
 
 ## The collections — one file, shared both sides
 
