@@ -11,9 +11,10 @@
 // that writes rows with `commit()` is trusted and bypasses the write gate.
 
 import type { SequencedBatch, WriteBatch, WriteEvent } from '../protocol.ts'
-import { accessFor, type AccessGrant, type AccessPolicy, type PartyCollection, type VerbAccess } from '../schema.ts'
+import { accessFor, type AccessGrant, type AccessPolicy, type PartyCollection, type ReadRule, type VerbAccess } from '../schema.ts'
 import type { WriteIdentity, WriteRejection } from './persistence.ts'
-import { canHoldUid, columnsOf, idOf } from './columns.ts'
+import { canHoldUid, columnsOf, idOf, type ColumnSpec } from './columns.ts'
+import { compileRead, type CompiledRead } from './read-rules.ts'
 
 export type Verb = 'read' | WriteEvent['type']
 
@@ -23,15 +24,22 @@ const VERBS: readonly Verb[] = ['read', 'insert', 'update', 'delete']
 // when `owner` is set, or by a signed-in viewer holding any of `roles`.
 export type Grant = { owner: boolean; roles: readonly string[] }
 
+// An expression read rule (cookbook 6), which only `read` can hold.
+export type Expression = { expression: ReadRule }
+
 // One rule per verb, after the shorthands are resolved. 'owner' is a `Grant`
 // here, so every ownership check reads one shape.
-export type Rule = 'public' | 'authed' | 'none' | Grant
+export type Rule = 'public' | 'authed' | 'none' | Grant | Expression
 export type Policies = Record<Verb, Rule>
 
 // Who a read or write is judged for. `uid` is the verified identity's `sub`
 // claim; null is anonymous. `roles` is its `claims.roles`, and is always empty
-// without a uid.
-export type Viewer = { uid: string | null; roles?: readonly string[] }
+// without a uid. `context` is what the room's `loadViewer` returned for them,
+// which an expression rule receives; `LOAD_FAILED` when the loader threw.
+export type Viewer = { uid: string | null; roles?: readonly string[]; context?: unknown }
+
+// A viewer whose `loadViewer` threw. Every expression rule denies it every row.
+export const LOAD_FAILED: unique symbol = Symbol('party-db: loadViewer failed')
 
 export const ANONYMOUS: Viewer = { uid: null, roles: [] }
 
@@ -64,12 +72,18 @@ export type CollectionAccess = {
   // a sliced collection's delete fans out by the stored row's slice, never the one
   // the client sent (docs/architecture.md §18)
   sliced: boolean
+  // the read rule is an expression over the row and a loaded viewer
+  expression: boolean
+  channel: string
+  // the schema's columns, which an expression rule may name; null for a blob store
+  columns: ColumnSpec[] | null
 }
 
 const every = (rule: Rule): Policies => ({ read: rule, insert: rule, update: rule, delete: rule })
 
-function ruleOf(policy: VerbAccess | undefined): Rule {
+function ruleOf(policy: VerbAccess | ReadRule | undefined): Rule {
   if (policy === undefined) return 'none'
+  if (typeof policy === 'function') return { expression: policy }
   if (policy === 'owner') return { owner: true, roles: [] }
   if (typeof policy === 'string') return policy
   return { owner: policy.owner === true, roles: [...(policy.roles ?? [])] }
@@ -79,9 +93,17 @@ function isGrant(access: object): access is AccessGrant {
   return 'owner' in access || 'roles' in access
 }
 
+function isGrantRule(rule: Rule): rule is Grant {
+  return typeof rule === 'object' && 'roles' in rule
+}
+
 // Whether `rule` can be met by owning the row.
 export function ownedBy(rule: Rule): rule is Grant {
-  return typeof rule === 'object' && rule.owner
+  return isGrantRule(rule) && rule.owner
+}
+
+export function isExpression(rule: Rule): rule is Expression {
+  return typeof rule === 'object' && 'expression' in rule
 }
 
 function holdsAny(viewer: Viewer, roles: readonly string[]): boolean {
@@ -102,7 +124,10 @@ export function policiesOf(collection: PartyCollection<any>): Policies {
 export function accessOf(collection: PartyCollection<any>): CollectionAccess {
   const policies = policiesOf(collection)
   const read = policies.read
-  const ownerRead = ownedBy(read)
+  const expression = isExpression(read)
+  // an expression reads the row too: a row can leave a viewer's reach on any
+  // update, so the fan-out needs the row as it stood before
+  const ownerRead = ownedBy(read) || expression
   return {
     policies,
     ownerColumn: collection.ownerColumn,
@@ -110,8 +135,11 @@ export function accessOf(collection: PartyCollection<any>): CollectionAccess {
     open: Object.values(policies).every((rule) => rule === 'public'),
     ownerRead,
     needsPrior: ownerRead || ownedBy(policies.update) || ownedBy(policies.delete) || collection.sliceBy !== undefined,
-    perSocket: typeof read === 'object' && read.roles.length > 0 && (read.owner || read.roles.length > 1),
+    perSocket: expression || (isGrantRule(read) && read.roles.length > 0 && (read.owner || read.roles.length > 1)),
     sliced: collection.sliceBy !== undefined,
+    expression,
+    channel: collection.name,
+    columns: columnsOf(collection.schema),
   }
 }
 
@@ -122,7 +150,7 @@ export function rolesNamed(collections: PartyCollection<any>[]): Set<string> {
   const roles = new Set<string>()
   for (const collection of collections) {
     const read = policiesOf(collection).read
-    if (typeof read === 'object') read.roles.forEach((role) => roles.add(role))
+    if (isGrantRule(read)) read.roles.forEach((role) => roles.add(role))
   }
   return roles
 }
@@ -152,7 +180,10 @@ export function viewerOf(identity: WriteIdentity | null | undefined): Viewer {
 export function checkAccess(collection: PartyCollection<any>): void {
   const name = collection.name
   checkDeclared(name, collection.access)
-  const { policies, ownerColumn } = accessOf(collection)
+  const { policies, ownerColumn, expression, columns: declared } = accessOf(collection)
+  if (expression && !declared) {
+    throw new Error(`collection "${name}" has an expression read rule, which needs a schema to name the columns it reads`)
+  }
   if (Object.values(policies).some(ownedBy) && ownerColumn === undefined) {
     throw new Error(`collection "${name}" uses an 'owner' policy but declares no ownerColumn to match it against`)
   }
@@ -175,6 +206,9 @@ export function checkAccess(collection: PartyCollection<any>): void {
 function checkDeclared(name: string, access: PartyCollection<any>['access']): void {
   if (access === undefined) return
   if (typeof access === 'string') return checkPolicy(name, 'access', access)
+  if (typeof access === 'function') {
+    throw new Error(`collection "${name}" sets access to a function. An expression rule goes on read: access: { read: (row, viewer) => … }`)
+  }
   if (typeof access !== 'object' || access === null || Array.isArray(access)) {
     throw new Error(`collection "${name}" has an access declaration that is not a policy, a grant or a per-verb object`)
   }
@@ -186,6 +220,10 @@ function checkDeclared(name: string, access: PartyCollection<any>['access']): vo
       )
     }
     if (rule === undefined) continue
+    if (typeof rule === 'function') {
+      if (key !== 'read') throw new Error(`collection "${name}" access.${key} is a function. Only read takes an expression rule.`)
+      continue
+    }
     if (typeof rule === 'string') checkPolicy(name, `access.${key}`, rule)
     else if (typeof rule === 'object' && rule !== null && !Array.isArray(rule)) checkGrant(name, `access.${key}`, rule as AccessGrant)
     else throw new Error(`collection "${name}" access.${key} is not a policy or a grant`)
@@ -222,9 +260,46 @@ function checkGrant(name: string, where: string, grant: AccessGrant): void {
 export function canRead(access: CollectionAccess, row: unknown, viewer: Viewer): boolean {
   const rule = access.policies.read
   if (rule === 'public') return true
+  if (isExpression(rule)) return compiledFor(access, rule, viewer).test(row)
   if (rule === 'none' || viewer.uid === null) return false
   if (rule === 'authed') return true
   return holdsAny(viewer, rule.roles) || (rule.owner && ownerOf(access, row) === viewer.uid)
+}
+
+// One compiled rule per viewer object and channel. The core keeps one viewer
+// object per loaded user, so a fan-out reuses the compilation.
+const compiled = new WeakMap<Viewer, Map<string, CompiledRead>>()
+
+const DENY: CompiledRead = { test: () => false, where: { sql: '0', binds: [] } }
+
+// The expression rule compiled for `viewer`, with its loaded context baked in. A
+// rule that cannot be compiled, or a viewer whose loader threw, denies every row:
+// a read rule fails closed.
+export function compiledFor(access: CollectionAccess, rule: Expression, viewer: Viewer): CompiledRead {
+  let byChannel = compiled.get(viewer)
+  if (!byChannel) compiled.set(viewer, (byChannel = new Map()))
+  let read = byChannel.get(access.channel)
+  if (!read) {
+    if (viewer.context === LOAD_FAILED || !access.columns) read = DENY
+    else {
+      const context = viewer.context ?? { uid: viewer.uid, roles: viewer.roles ?? [] }
+      try {
+        read = compileRead(access.channel, rule.expression, context, access.columns)
+      } catch (e) {
+        console.error(`party-db: ${e instanceof Error ? e.message : String(e)}; the collection reads as empty for this viewer`)
+        read = DENY
+      }
+    }
+    byChannel.set(access.channel, read)
+  }
+  return read
+}
+
+// The snapshot's SQL filter for `viewer` on an expression-rule collection, or
+// undefined when the rule is not an expression.
+export function readFilter(access: CollectionAccess, viewer: Viewer): CompiledRead['where'] | undefined {
+  const rule = access.policies.read
+  return isExpression(rule) ? compiledFor(access, rule, viewer).where : undefined
 }
 
 // The row as it stood BEFORE this op, when the server read it: an update carries
@@ -269,8 +344,8 @@ export function visibleTo(access: CollectionAccess, batch: SequencedBatch, viewe
   // at a row, so they never pay for a per-op pass.
   if (read === 'public') return batch
   if (read === 'authed' && viewer.uid !== null) return batch
-  if (typeof read === 'object' && holdsAny(viewer, read.roles)) return batch
-  if (!ownedBy(read)) return batch.reset || batch.ready ? { ...batch, ops: [] } : null
+  if (isGrantRule(read) && holdsAny(viewer, read.roles)) return batch
+  if (!ownedBy(read) && !isExpression(read)) return batch.reset || batch.ready ? { ...batch, ops: [] } : null
   const ops: WriteEvent[] = []
   let changed = false
   for (const op of batch.ops) {
@@ -295,8 +370,8 @@ export function audiencesOf(access: CollectionAccess, batch: SequencedBatch): { 
   if (read === 'public') return [{ audience: 'all', batch }]
   if (read === 'authed') return [{ audience: 'authed', batch }]
   if (read === 'none') return []
-  if (access.perSocket) throw new Error(`channel "${batch.channel}" fans out per socket, not by audience`)
-  if (!read.owner) return [{ audience: { role: read.roles[0] }, batch }]
+  if (access.perSocket || !isGrantRule(read)) throw new Error(`channel "${batch.channel}" fans out per socket, not by audience`)
+  if (!read.owner) return [{ audience: { role: read.roles[0]! }, batch }]
   const byOwner = new Map<string, WriteEvent[]>()
   const add = (uid: string | null, op: WriteEvent | null) => {
     if (uid === null || op === null) return
@@ -321,7 +396,7 @@ export function audiencesOf(access: CollectionAccess, batch: SequencedBatch): { 
 // after the write. One socket can be in several, so the caller dedupes.
 export function readersOf(access: CollectionAccess, batch: SequencedBatch): Exclude<Audience, 'all'>[] {
   const read = access.policies.read
-  if (typeof read !== 'object') return []
+  if (!isGrantRule(read)) return []
   const uids = new Set<string>()
   if (read.owner) {
     for (const op of batch.ops) {
@@ -373,6 +448,7 @@ function gateOp(access: CollectionAccess, channel: string, op: WriteEvent, viewe
   if (rule === 'none') throw new AccessDenied(403, `${op.type} is not allowed on "${channel}"`, channel)
   if (viewer.uid === null) throw new AccessDenied(401, `${op.type} on "${channel}" requires a signed-in user`, channel)
   if (rule === 'authed') return op
+  if (isExpression(rule)) throw new AccessDenied(403, `${op.type} is not allowed on "${channel}"`, channel)
 
   const column = access.ownerColumn
   const value = op.value as Record<string, unknown>

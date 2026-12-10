@@ -27,7 +27,7 @@ import { CLOSE_IDENTITY_CHANGED, type SequencedBatch, type WriteBatch } from '..
 import type { PartyCollection } from '../schema.ts'
 import type { PersistenceAdapter, WriteIdentity } from './persistence.ts'
 import { SqliteAdapter, type SqlEngine } from './sqlite-adapter.ts'
-import { PartyDbCore, DEFAULT_MAX_WRITE_BYTES, DEFAULT_MAX_WRITE_OPS } from './core.ts'
+import { PartyDbCore, DEFAULT_MAX_WRITE_BYTES, DEFAULT_MAX_WRITE_OPS, type LoadViewer } from './core.ts'
 import { assertConnectionId, audienceTag, viewerFromTags, viewerTags } from './access.ts'
 import type { PartyDbConnection, Subscription } from './slices.ts'
 
@@ -81,6 +81,13 @@ export class PartyDbServer<Env extends Cloudflare.Env = Cloudflare.Env> extends 
   // rejected. Postgres only; SQLite/D1 have no roles and ignore it.
   anonRole?: string
 
+  // Build the viewer an expression read rule receives (cookbook 6): the user, plus
+  // whatever the rule reads about them, such as their friends. Called once per
+  // user and cached in memory; a woken room calls it again on first use. Call
+  // `refreshViewer(uid)` when what it reads changes. A throw denies the user every
+  // row of every expression-rule collection until the next load.
+  loadViewer?: LoadViewer
+
   private core!: PartyDbCore
 
   // Override to swap the storage target (e.g. a D1 adapter). Default: the DO's
@@ -116,6 +123,7 @@ export class PartyDbServer<Env extends Cloudflare.Env = Cloudflare.Env> extends 
       maxWriteOps: this.maxWriteOps,
       connections: () => [...this.getConnections()].map(partyConnection),
       connectionsOf: (audience) => [...this.getConnections(audienceTag(audience))].map(partyConnection),
+      loadViewer: () => this.loadViewer?.bind(this),
     })
     await this.core.init()
   }
@@ -166,6 +174,13 @@ export class PartyDbServer<Env extends Cloudflare.Env = Cloudflare.Env> extends 
   // all public tags no socket by user, so there this closes nothing.
   reconnectUser(uid: string, reason = 'identity changed'): void {
     for (const conn of this.getConnections(audienceTag({ uid }))) conn.close(CLOSE_IDENTITY_CHANGED, reason)
+  }
+
+  // Load `uid`'s viewer again and resend their sockets every expression-rule
+  // collection, read under it. Call it when something `loadViewer` reads about
+  // the user changes, such as an unfriending (cookbook 6).
+  refreshViewer(uid: string): Promise<void> {
+    return this.core.refreshViewer(uid)
   }
 
   // The write → seq → broadcast section, for a row the server itself authors

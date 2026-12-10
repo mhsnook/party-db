@@ -34,8 +34,10 @@ import {
   audiencesOf,
   checkAccess,
   gateWrite,
+  LOAD_FAILED,
   MAX_ROLE_TAGS,
   readersOf,
+  readFilter,
   rolesNamed,
   storedKeysNeeded,
   viewerOf,
@@ -45,11 +47,17 @@ import {
   type Viewer,
 } from './access.ts'
 import { SliceRoutes, type PartyDbConnection } from './slices.ts'
+import type { Statement } from './statements.ts'
 import { drain } from './drain.ts'
 
 // The write-identity hook: resolve the writer's verified identity from a POST.
 // Full semantics on `PartyDbServer.auth`, which is this same hook as a field.
 export type AuthHook = (req: Request) => WriteIdentity | null | Promise<WriteIdentity | null>
+
+// Build what an expression read rule receives as its viewer (cookbook 6): the
+// user, plus whatever the rule reads about them, such as a friends list. Called
+// once per user and cached; `refreshViewer` rebuilds it.
+export type LoadViewer = (who: { uid: string | null; roles: readonly string[] }) => unknown
 
 // True when a request (or an already-parsed URL) is party-db traffic: the client
 // marks every connect and write POST with `?proto=party-db`. A host that serves
@@ -107,6 +115,10 @@ export interface PartyDbCoreOptions {
   // match two of those audiences, so the core looks up each role's and each owner's
   // sockets and sends each socket its own frame.
   connectionsOf?: (audience: Exclude<Audience, 'all'>) => Iterable<PartyDbConnection>
+  // read on each load: the current `loadViewer` hook, or undefined. A collection
+  // with an expression read rule calls it, then gives the rule its result as the
+  // viewer; without it, the rule receives `{ uid, roles }`. Needs `connections`.
+  loadViewer?: () => LoadViewer | undefined
 }
 
 // What `connect` and `handleMessage` reply through: a bare send function, or a
@@ -136,6 +148,13 @@ export class PartyDbCore {
   private sliceBy: Map<string, string>
   private connections?: () => Iterable<PartyDbConnection>
   private connectionsOf?: PartyDbCoreOptions['connectionsOf']
+  private loadViewer?: PartyDbCoreOptions['loadViewer']
+  // the channels whose read rule is an expression, and so needs a loaded viewer
+  private expressionChannels: string[]
+  // one loaded viewer per user and role set. The same object is handed out
+  // every time, which is what lets `compiledFor` reuse a compiled rule. Lost on
+  // hibernation and loaded again on first use.
+  private viewers = new Map<string, { uid: string | null; viewer: Promise<Viewer> }>()
   // built on first use after construction — i.e. after every wake — from the
   // connections' own saved subscriptions.
   private routes?: SliceRoutes
@@ -159,6 +178,8 @@ export class PartyDbCore {
     this.sliceBy = new Map(opts.collections.filter((c) => c.sliceBy !== undefined).map((c) => [c.name, c.sliceBy as string]))
     this.connections = opts.connections
     this.connectionsOf = opts.connectionsOf
+    this.loadViewer = opts.loadViewer
+    this.expressionChannels = [...this.access.values()].filter((a) => a.expression).map((a) => a.channel)
   }
 
   // the slice index, or undefined when the host routes everything through
@@ -228,8 +249,22 @@ export class PartyDbCore {
           'would be acknowledged writes that never reach their socket',
       )
     }
+    const expression = this.collections.filter((c) => this.access.get(c.name)!.expression)
+    const slicedExpression = expression.filter((c) => c.sliceBy !== undefined)
+    if (slicedExpression.length) {
+      throw new Error(
+        `collection(s) ${slicedExpression.map((c) => `"${c.name}"`).join(', ')} combine sliceBy with an expression read rule, ` +
+          'which party-db does not support yet: refreshViewer cannot resend a slice',
+      )
+    }
+    if (expression.length && !this.connections) {
+      throw new Error(
+        `collection(s) ${expression.map((c) => `"${c.name}"`).join(', ')} read by an expression rule, ` +
+          'so the room needs the `connections` option to judge each socket on its own',
+      )
+    }
     if (!this.connectionsOf) {
-      const perSocket = this.collections.filter((c) => this.access.get(c.name)!.perSocket)
+      const perSocket = this.collections.filter((c) => this.access.get(c.name)!.perSocket && !this.access.get(c.name)!.expression)
       if (perSocket.length) {
         throw new Error(
           `collection(s) ${perSocket.map((c) => `"${c.name}"`).join(', ')} read by a grant that names an owner and a role, ` +
@@ -260,7 +295,45 @@ export class PartyDbCore {
     } catch {
       return ANONYMOUS
     }
+    return this.pinned(viewer)
+  }
+
+  // A viewer with only the roles some read rule names, as a socket pins it.
+  private pinned(viewer: Viewer): Viewer {
     return { uid: viewer.uid, roles: viewer.roles?.filter((role) => this.roles.has(role)) ?? [] }
+  }
+
+  // `viewer` with what `loadViewer` returns for them, for the expression rules.
+  // A room without expression rules hands the viewer back as it is.
+  private loaded(viewer: Viewer): Promise<Viewer> {
+    if (!this.expressionChannels.length) return Promise.resolve(viewer)
+    const roles = [...(viewer.roles ?? [])].sort()
+    const key = JSON.stringify([viewer.uid, roles])
+    let entry = this.viewers.get(key)
+    if (!entry) {
+      entry = { uid: viewer.uid, viewer: this.load({ uid: viewer.uid, roles }) }
+      this.viewers.set(key, entry)
+    }
+    return entry.viewer
+  }
+
+  private async load(who: { uid: string | null; roles: string[] }): Promise<Viewer> {
+    const loader = this.loadViewer?.()
+    if (!loader) return { ...who, context: who }
+    try {
+      return { ...who, context: await loader(who) }
+    } catch (e) {
+      console.error(`party-db: loadViewer failed for ${who.uid === null ? 'an anonymous viewer' : `"${who.uid}"`}; expression rules deny it every row:`, e)
+      return { ...who, context: LOAD_FAILED }
+    }
+  }
+
+  // The SQL each expression-rule channel's snapshot is read through, for `viewer`.
+  private filterFor(viewer: Viewer): (channel: string) => Statement | undefined {
+    return (channel) => {
+      const access = this.access.get(channel)
+      return access ? readFilter(access, viewer) : undefined
+    }
   }
 
   // `batch` as `viewer` may read it, or null for nothing to send. A channel the
@@ -299,12 +372,22 @@ export class PartyDbCore {
   // Pass a `PartyDbConnection` instead of a send function when the host gave the
   // core `connections`; `viewer` then comes from the connection.
   connect(target: Target, url: string | URL, viewer: Viewer = ANONYMOUS): Promise<void> {
-    const { send, viewer: who, conn } = targetOf(target, viewer)
+    const { send, viewer: base, conn } = targetOf(target, viewer)
     return this.serialize(async () => {
+      const who = await this.loaded(base)
       const parsed = url instanceof URL ? url : new URL(url)
       const cursor = cursorParam(parsed.searchParams.get('since'))
       const delta = cursor === null ? null : await this.adapter.replaySince(cursor)
-      const batches = delta ?? (await this.adapter.snapshot())
+      let batches = delta ?? (await this.adapter.snapshot(undefined, undefined, this.filterFor(who)))
+      // A delta replays only what changed after the cursor, judged by the viewer
+      // as it is now. Rows the client holds from before a `refreshViewer` it was
+      // offline for would never be taken back, so an expression-rule channel
+      // reloads whole on every connect.
+      if (delta && this.expressionChannels.length) {
+        const expression = new Set(this.expressionChannels)
+        const reloaded = await this.adapter.snapshot(undefined, undefined, this.filterFor(who))
+        batches = [...delta.filter((b) => !expression.has(b.channel)), ...reloaded.filter((b) => expression.has(b.channel))]
+      }
       this.sendVisible(send, batches.filter((b) => !this.sliceBy.has(b.channel)), who)
       if (conn) this.sliceRoutes()?.reset(conn)
     })
@@ -330,7 +413,7 @@ export class PartyDbCore {
   handleMessage(target: Target, message: unknown, viewer: Viewer = ANONYMOUS): Promise<void> {
     const frame = parseFrame(message, isUpFrame)
     if (!frame) return Promise.resolve()
-    const { send, viewer: who, conn } = targetOf(target, viewer)
+    const { send, viewer: base, conn } = targetOf(target, viewer)
     if (!('subscribe' in frame)) {
       if (!conn || !this.sliceBy.has(frame.unsubscribe)) return Promise.resolve()
       // queued behind any subscribe this socket sent first, which records its slice
@@ -340,10 +423,11 @@ export class PartyDbCore {
     const channel = frame.subscribe
     if (!this.channels.has(channel)) return Promise.resolve()
     return this.serialize(async () => {
+      const who = await this.loaded(base)
       if (!this.sliceBy.has(channel)) {
         // an adapter that ignores the argument hands back every channel; send only
         // the one that was asked for, as this socket's user may read it.
-        const batches = await this.adapter.snapshot(channel)
+        const batches = await this.adapter.snapshot(channel, undefined, this.filterFor(who))
         return this.sendVisible(send, batches.filter((b) => b.channel === channel), who)
       }
       await this.answerSubscribe(send, frame, who)
@@ -508,7 +592,8 @@ export class PartyDbCore {
     // subscription; `accepted` is the match token it awaits on the stream. Both
     // hold only what the writer may read: a batch the writer cannot read never
     // streams back to it, so waiting on it would only time out.
-    const readable = sequenced.map((b) => this.visible(b, viewer)).filter((b): b is SequencedBatch => b !== null)
+    const reader = sequenced.some((b) => this.expressionChannels.includes(b.channel)) ? await this.loaded(this.pinned(viewer)) : viewer
+    const readable = sequenced.map((b) => this.visible(b, reader)).filter((b): b is SequencedBatch => b !== null)
     const ack: WriteAck = {
       accepted: readable.map((b) => ({ channel: b.channel, seq: b.seq })),
       changed: readable,
@@ -545,6 +630,27 @@ export class PartyDbCore {
     return this.commitSection(batches, identity)
   }
 
+  // Load `uid`'s viewer again and send each of their live sockets a `reset`
+  // snapshot of every expression-rule channel, read under the new viewer. Call it
+  // when something an expression rule reads about the user changes, such as their
+  // friends list (cookbook 6). Until then, the old viewer keeps judging their reads.
+  // Runs in the write queue, so no write's fan-out interleaves with the resend.
+  refreshViewer(uid: string): Promise<void> {
+    return this.serialize(async () => {
+      for (const [key, entry] of this.viewers) if (entry.uid === uid) this.viewers.delete(key)
+      if (!this.expressionChannels.length || !this.connections) return
+      for (const conn of this.connections()) {
+        if (conn.viewer.uid !== uid) continue
+        const viewer = await this.loaded(conn.viewer)
+        for (const channel of this.expressionChannels) {
+          const batches = await this.adapter.snapshot(channel, undefined, this.filterFor(viewer))
+          const send = (message: string) => conn.send(message)
+          this.sendVisible(send, batches.filter((b) => b.channel === channel), viewer)
+        }
+      }
+    })
+  }
+
   // The serialized write → seq → broadcast section. With a `viewer`, it first
   // checks every 'owner' update and delete against the stored row, inside the
   // queue, so no other write can change that row between the check and the commit.
@@ -553,7 +659,7 @@ export class PartyDbCore {
       const sequenced = await this.adapter.write(await this.withPriorRows(batches, viewer), identity)
       // broadcast only after the commit succeeds, inline inside the queued
       // section, which is what keeps broadcast order == seq order.
-      for (const batch of sequenced) this.fanOut(batch)
+      for (const batch of sequenced) await this.fanOut(batch)
       return sequenced
     })
   }
@@ -580,7 +686,7 @@ export class PartyDbCore {
 
   // Send one committed batch to the sockets allowed to read it: everyone for a
   // public collection (one serialization, §9's fast path), otherwise per audience.
-  private fanOut(batch: SequencedBatch): void {
+  private async fanOut(batch: SequencedBatch): Promise<void> {
     const access = this.access.get(batch.channel)
     if (!access) return this.broadcast(JSON.stringify(batch), 'all')
     const column = this.sliceBy.get(batch.channel)
@@ -595,6 +701,7 @@ export class PartyDbCore {
         return this.sendEach(routes.recipients(batch.channel, keys), batch, access, (conn) => routes.remove(conn.id))
       }
     }
+    if (access.expression) return this.sendEach(this.connections!(), batch, access)
     if (access.perSocket) {
       const conns = new Map<string, PartyDbConnection>()
       for (const audience of readersOf(access, batch)) for (const conn of this.connectionsOf!(audience)) conns.set(conn.id, conn)
@@ -606,17 +713,18 @@ export class PartyDbCore {
   // Send one committed batch to each of `conns` as its own user may read it, so no
   // socket gets an op twice. A frame many sockets share — the whole batch, or one
   // owner's rows — is serialized once.
-  private sendEach(
+  private async sendEach(
     conns: Iterable<PartyDbConnection>,
     batch: SequencedBatch,
     access: CollectionAccess,
     onFail?: (conn: PartyDbConnection) => void,
-  ): void {
+  ): Promise<void> {
     const serialized = new Map<unknown, string>()
     for (const conn of conns) {
-      const frame = visibleTo(access, batch, conn.viewer)
+      const viewer = await this.loaded(conn.viewer)
+      const frame = visibleTo(access, batch, viewer)
       if (!frame) continue
-      const shared = frame === batch ? batch : conn.viewer.uid
+      const shared = frame === batch ? batch : access.expression ? viewer : viewer.uid
       let message = serialized.get(shared)
       if (message === undefined) serialized.set(shared, (message = JSON.stringify(frame)))
       try {

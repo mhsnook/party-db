@@ -759,6 +759,66 @@ A trusted host write through `commit()` (§14) skips the gate but still reads th
 prior row, because it still has to reach the right sockets — which is what lets
 host code reassign an owner at all.
 
+### Expression read rules: one rule, two lowerings
+
+`read` also takes a function, `(row, viewer) => Expression`, built from the
+`@tanstack/db` combinators a live query uses (cookbook 6). The server compiles it
+once per viewer and channel, with the viewer baked in, into two lowerings that must
+give one verdict per row:
+
+- **The predicate** judges the `?since` delta, the fan-out and the write's
+  acknowledgement. It is TanStack DB's own single-row evaluator, so its NULL logic is
+  the one live queries already have: unknown excludes the row.
+- **The SQLite `WHERE`** judges the snapshot, which the adapter reads through it, so
+  a snapshot no longer reads the whole table. A list becomes one JSON bind read back
+  with `json_each`, so `inArray(post.author_id, viewer.friends)` has no bind-count
+  ceiling. The predicate still runs over what the adapter returns, so an adapter
+  that ignores the filter is slower, never wrong. Postgres ignores it today.
+
+The two agree only on a normalized expression, and `read-rules.ts` builds one
+first. A literal takes the type of the column it meets, so the uid claim `"1"`
+matches an integer owner `1`, as owner columns already do. NULLs leave every
+`inArray` list, and an empty list is false even for a NULL column, which is what
+SQLite and Postgres answer. A subtree that names no column folds to a constant. Some
+rules are refused when they are compiled, because SQLite's affinity and JS's `===`
+answer them differently: a range comparison on a column that is not a number or
+against text, a boolean against a column that is not boolean (and the reverse), two columns of
+different types, and any function but `eq`, `gt`, `gte`, `lt`, `lte`, `and`, `or`,
+`not`, `inArray` and `isNull`. A rule that cannot compile, or a viewer whose loader
+threw, reads as empty: a read rule fails closed. The parity oracle
+(`test/read-rules.oracle.test.ts`) holds both lowerings to one model of these
+decisions.
+
+**The viewer** is what the room's `loadViewer({ uid, roles })` returns, or
+`{ uid, roles }` without one. The core loads it once per user and role set and keeps
+the same object, so the compiled rule is reused across fan-outs. The cache lives in
+memory: a woken room loads each viewer again on first use, inside the write queue.
+When what the loader reads changes, the app calls `refreshViewer(uid)`, which loads
+the viewer again and sends each of the user's live sockets a `reset` snapshot of
+every expression-rule channel, in the write queue. Until then the old viewer keeps
+judging, which is cookbook 6's caveat: an eventually-consistent cache, not a
+security kernel.
+
+**Reach depends on the row and the viewer, so every update can move a row in or
+out.** An expression rule reads the prior row of every update and delete, as an
+`'owner'` read does, and `opFor` sends a synthetic delete to a viewer who could read
+the prior row and cannot read the new one, and an insert to the reverse. The fan-out
+judges each party-db socket on its own (the core's `connections` option), because
+no audience tag can name "the friends of the author".
+
+**A reconnect reloads an expression-rule channel whole.** A `?since` delta carries
+only what changed after the cursor, judged by the viewer as it is now. A client that
+was offline while `refreshViewer` ran holds rows the old viewer could read, and no
+op in the delta would ever take them back. So on every connect an expression-rule
+channel gets a fresh `reset` snapshot, while every other channel still gets its
+delta. The room oracle (`test/access-room.oracle.test.ts`) found this one: an
+unfriending while bob was offline left alice's friends-only post on his reconnected
+socket. Sending a delta again needs the cursor to say which viewer judged it.
+
+Not supported yet: an expression rule on a `sliceBy` collection (boot refuses it,
+because `refreshViewer` cannot resend a slice), a client-side predictor, and a
+Postgres lowering.
+
 ### What it costs, and where the queue's guarantee stops
 
 A room with no `access` or `ownerColumn` behaves exactly as before — no `auth`
@@ -800,8 +860,9 @@ declares policies but has no `auth` hook boots with a warning: every request is
 anonymous.
 
 It is roughshod RLS, not a security kernel. A socket keeps the uid and roles it
-connected with until it reconnects. Owner by claims other than `sub` (`ownerColumns`),
-SQL-side read filtering, and expression read rules (cookbook 6) are not built.
+connected with until it reconnects. Owner by claims other than `sub` (`ownerColumns`)
+and SQL-side read filtering for string policies are not built. Expression read rules
+filter in SQL on SQLite and D1, and in JS on Postgres.
 
 ## 18. A collection can load by slice: one immutable column, routed by an index
 

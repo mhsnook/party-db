@@ -37,6 +37,7 @@ import {
   MISSED_UPDATE_GUARD_ERROR,
   type Plan,
   type StructuredPlan,
+  type Statement,
 } from './statements.ts'
 
 export type D1AdapterOptions = {
@@ -154,7 +155,7 @@ export class D1Adapter implements PersistenceAdapter {
 
   // `channel` narrows the snapshot to one collection, and `slice` to one slice of
   // a sliced one (docs/architecture.md §8a, §18). Unknown name → no batches.
-  async snapshot(channel?: string, slice?: SliceValue): Promise<SequencedBatch[]> {
+  async snapshot(channel?: string, slice?: SliceValue, readFilter?: (channel: string) => Statement | undefined): Promise<SequencedBatch[]> {
     // one read batch() — D1 runs it transactionally, so the watermark and every
     // table are a single consistent cut. `ready`/`reset` mirror the embedded
     // adapter: a fresh connection's snapshot replaces each channel.
@@ -167,7 +168,7 @@ export class D1Adapter implements PersistenceAdapter {
     const results = await this.d1.batch<Record<string, unknown>>([
       this.d1.prepare(`SELECT COALESCE(MAX(seq), 0) AS s FROM _oplog`),
       ...read.map((p) => {
-        const where = sliceFilter(p, slice)
+        const where = sliceFilter(p, slice, readFilter?.(p.name))
         return this.d1.prepare(`SELECT * FROM "${p.name}"${where.sql}`).bind(...where.binds)
       }),
     ])

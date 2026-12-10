@@ -30,6 +30,8 @@ export default defineConfig({
           Hosted: { className: 'Hosted', useSQLite: true },
           // cookbook 5's access policies: a public catalog + per-user owned cards.
           Owned: { className: 'Owned', useSQLite: true },
+          // cookbook 6: friends-only posts through an expression read rule.
+          Friends: { className: 'Friends', useSQLite: true },
           // role grants: editor-only drafts, owner-or-editor reviews and notes.
           Reviewed: { className: 'Reviewed', useSQLite: true },
           // HOLDS a PartyDbCore instead of subclassing PartyDbServer (issue #43).

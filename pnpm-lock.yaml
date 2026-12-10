@@ -292,12 +292,18 @@ importers:
       '@tanstack/db':
         specifier: ^0.15.2
         version: 0.15.2(typescript@7.0.2)
+      '@tanstack/oracles':
+        specifier: 0.0.5
+        version: 0.0.5(fast-check@4.11.0)(vitest@4.1.9(@types/node@22.20.5)(vite@7.3.6(@types/node@22.20.5)))
       '@types/node':
         specifier: ^22.20.5
         version: 22.20.5
       '@types/pg':
         specifier: ^8.20.0
         version: 8.20.0
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
       partyserver:
         specifier: ^0.5.8
         version: 0.5.8(@cloudflare/workers-types@4.20260624.1)
@@ -1661,6 +1667,14 @@ packages:
     peerDependencies:
       typescript: '>=4.7'
 
+  '@tanstack/oracles@0.0.5':
+    resolution: {integrity: sha512-5UOCYHquHLh7RK50K/FDneo7SAMIzyExfbaUD+b+YhWiBvHmrkPoBTKfGpQy5iW788Dr20PcT+XHzY5v4dX6Fw==}
+    engines: {node: '>=20'}
+    hasBin: true
+    peerDependencies:
+      fast-check: ^4.0.0
+      vitest: ^4.1.0 || ^5.0.0
+
   '@tanstack/pacer-lite@0.2.2':
     resolution: {integrity: sha512-eQ1MyLKCHyXiH7NbdmB80W77OhiMgGBUb+qDx/8WMGbwg5Lf/NlfD0TfNYAqY77i8V3AxoDoYdICrQE5ADw4Yw==}
     engines: {node: '>=18'}
@@ -2095,6 +2109,10 @@ packages:
     resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
     engines: {node: '>=12.0.0'}
 
+  fast-check@4.11.0:
+    resolution: {integrity: sha512-V4Uc238rhQOdQlc+Gz7JG6SGBtrWnWL8d/6RyiBeCMcNKMhF6DZ0KkAVHJSyNV5r4lA0PmIpZ6iRpTVoz4qjoA==}
+    engines: {node: '>=12.17.0'}
+
   fdir@6.5.0:
     resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
     engines: {node: '>=12.0.0'}
@@ -2399,6 +2417,9 @@ packages:
 
   property-information@7.2.0:
     resolution: {integrity: sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg==}
+
+  pure-rand@8.4.2:
+    resolution: {integrity: sha512-vvuOGgcuPJAirlHvuQw1TrOiw7ptaIXXmIbNuiNOY6lNGJJH49PQ1Kj4nd783nPdQhQdicgOjVI2yI/9BD6/Ng==}
 
   react-dom@19.3.1:
     resolution: {integrity: sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==}
@@ -3728,6 +3749,11 @@ snapshots:
       '@tanstack/pacer-lite': 0.2.2
       typescript: 7.0.2
 
+  '@tanstack/oracles@0.0.5(fast-check@4.11.0)(vitest@4.1.9(@types/node@22.20.5)(vite@7.3.6(@types/node@22.20.5)))':
+    dependencies:
+      fast-check: 4.11.0
+      vitest: 4.1.9(@types/node@22.20.5)(vite@7.3.6(@types/node@22.20.5))
+
   '@tanstack/pacer-lite@0.2.2': {}
 
   '@tanstack/react-db@0.5.12(react@19.3.1)(typescript@7.0.2)':
@@ -4191,6 +4217,10 @@ snapshots:
 
   expect-type@1.4.0: {}
 
+  fast-check@4.11.0:
+    dependencies:
+      pure-rand: 8.4.2
+
   fdir@6.5.0(picomatch@4.0.4):
     optionalDependencies:
       picomatch: 4.0.4
@@ -4476,6 +4506,8 @@ snapshots:
       xtend: 4.0.2
 
   property-information@7.2.0: {}
+
+  pure-rand@8.4.2: {}
 
   react-dom@19.3.1(react@19.3.1):
     dependencies:

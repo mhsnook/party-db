@@ -21,6 +21,7 @@ import {
   type WriteIdentity,
 } from '../../src/server/index.ts'
 import { z } from 'zod'
+import { eq, inArray, or } from '@tanstack/db'
 
 // `done` and `rev` are optional on the wire but defaulted in the table, so the
 // committed (resolved) row differs from what the client sends — which is exactly
@@ -291,6 +292,63 @@ export class Owned extends PartyDbServer {
     if (!to) return super.onRequest(req)
     await this.commit([{ channel: 'cards', ops: [{ type: 'update', value: { id: url.searchParams.get('card')!, user_id: to } }] }])
     return new Response('given')
+  }
+}
+
+// Cookbook 6 on DO-SQLite: friends-only posts, read through an expression rule
+// over a viewer that `loadViewer` builds from a `friendships` table. The token is
+// the uid. `?befriend=<a>&with=<b>` and `?unfriend=…` stand in for the code that
+// changes the graph; each calls `refreshViewer` for both users.
+type FriendViewer = { uid: string | null; friends: string[] }
+const friendsPosts = definePartyCollection({
+  name: 'posts',
+  key: 'id',
+  schema: z.object({ id: z.string(), author_id: z.string().optional(), visibility: z.enum(['public', 'friends']) }),
+  ownerColumn: 'author_id',
+  access: {
+    read: (post, viewer: FriendViewer) => or(eq(post.visibility, 'public'), eq(post.author_id, viewer.uid), inArray(post.author_id, viewer.friends)),
+    insert: 'owner',
+    update: 'owner',
+    delete: 'owner',
+  },
+})
+
+export class Friends extends PartyDbServer {
+  collections: PartyCollection<any>[] = [friendsPosts]
+  oplogRetention = 50
+
+  auth = (req: Request): WriteIdentity | null => {
+    const token = bearer(req) ?? new URL(req.url).searchParams.get('token')
+    return token ? { claims: { sub: token } } : null
+  }
+
+  loadViewer = ({ uid }: { uid: string | null }): FriendViewer => ({
+    uid,
+    friends: uid
+      ? this.ctx.storage.sql
+          .exec('SELECT friend_id FROM friendships WHERE user_id = ?', uid)
+          .toArray()
+          .map((r) => r.friend_id as string)
+      : [],
+  })
+
+  onStart() {
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS posts (id TEXT PRIMARY KEY, author_id TEXT NOT NULL, visibility TEXT NOT NULL)`)
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS friendships (user_id TEXT NOT NULL, friend_id TEXT NOT NULL, PRIMARY KEY (user_id, friend_id))`)
+    return super.onStart()
+  }
+
+  async onRequest(req: Request): Promise<Response> {
+    const q = new URL(req.url).searchParams
+    const [a, b] = [q.get('befriend') ?? q.get('unfriend'), q.get('with')]
+    if (!a || !b) return super.onRequest(req)
+    for (const [x, y] of [[a, b], [b, a]]) {
+      if (q.has('befriend')) this.ctx.storage.sql.exec('INSERT OR IGNORE INTO friendships VALUES (?, ?)', x, y)
+      else this.ctx.storage.sql.exec('DELETE FROM friendships WHERE user_id = ? AND friend_id = ?', x, y)
+    }
+    await this.refreshViewer(a)
+    await this.refreshViewer(b)
+    return new Response('refreshed')
   }
 }
 

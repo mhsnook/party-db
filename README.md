@@ -69,9 +69,10 @@ transparent, RDBMS, and Postgres CRUD.
   snapshot / backlog / fan-out), table-sharing config, user-protected tables.
 - Milestone 3: **Not just a party anymore:** query slicing, RLS-in-JS -- most apps
   don't work as parties, you need to filter content by more than just public-or-userID.
-  Two pieces have landed: per-collection access policies with owner rows
-  ([cookbook 05](./docs/cookbooks/05-public-and-private-collections.md)), on every adapter,
-  and loading a collection by slice of one immutable column (`sliceBy`).
+  Three pieces have landed: per-collection access policies with owner rows
+  ([cookbook 05](./docs/cookbooks/05-public-and-private-collections.md)), on every adapter;
+  loading a collection by slice of one immutable column (`sliceBy`); and expression read
+  rules over a per-viewer context ([cookbook 06](./docs/cookbooks/06-friends-only-posts.md)).
 - Far Future: **Codegen mode:** build the entire system from a DB string or schemas, live
   codegen, send schema changes over the wire, etc.
 
@@ -574,6 +575,7 @@ Paths are relative to `packages/party-db/`.
 | `src/server/core.ts` | `PartyDbCore` — the room's core functionality, for hosts that compose instead of subclass |
 | `src/server/slices.ts` | `SliceRoutes` — which sockets watch which slice, rebuilt from saved slots after a wake |
 | `src/server/access.ts` | the access policies: the write gate, the read filter, and the fan-out split (cookbook 5) |
+| `src/server/read-rules.ts` | compiles an expression read rule into an in-memory predicate and a SQLite `WHERE` (cookbook 6) |
 | `src/server/auth.ts` | `authHooks(authorize)` — the lobby auth seam (connect + write) |
 | `src/server/persistence.ts` | `PersistenceAdapter` seam (swap embedded SQLite ↔ D1 ↔ Postgres) |
 | `src/server/sqlite-adapter.ts` | `SqliteAdapter` — structured CRUD + `RETURNING`; blob fallback |

@@ -28,6 +28,7 @@ import {
   structuredStmt,
   type BlobPlan,
   type Plan,
+  type Statement,
 } from './statements.ts'
 
 // The narrow slice of a SQLite handle the adapter needs. In the DO it's
@@ -158,7 +159,7 @@ export class SqliteAdapter implements PersistenceAdapter {
 
   // `channel` narrows the snapshot to one collection, and `slice` to one slice of
   // a sliced one (docs/architecture.md §8a, §18). Unknown name → no batches.
-  async snapshot(channel?: string, slice?: SliceValue): Promise<SequencedBatch[]> {
+  async snapshot(channel?: string, slice?: SliceValue, read?: (channel: string) => Statement | undefined): Promise<SequencedBatch[]> {
     const plans = snapshotPlans(this.plans, channel)
     if (!plans.length) return []
     // read the seq and every table inside one transaction so the snapshot is a
@@ -176,7 +177,7 @@ export class SqliteAdapter implements PersistenceAdapter {
         }
         let rows: Record<string, unknown>[]
         if (plan.kind === 'structured') {
-          const where = sliceFilter(plan, slice)
+          const where = sliceFilter(plan, slice, read?.(plan.name))
           rows = this.engine.exec(`SELECT * FROM "${plan.name}"${where.sql}`, ...where.binds).toArray().map((r) => decodeRow(r, plan.kinds))
         } else {
           rows = this.engine.exec(`SELECT data FROM "${plan.name}"`).toArray().map((r) => JSON.parse(r.data as string))

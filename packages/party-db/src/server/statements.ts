@@ -81,9 +81,12 @@ export function snapshotPlans(plans: Map<string, Plan>, channel?: string): Plan[
 
 // The `WHERE` that narrows a snapshot read to one slice, or nothing for the whole
 // table. The column comes from the plan, never from the frame.
-export function sliceFilter(plan: StructuredPlan, slice: SliceValue | undefined): Statement {
-  if (slice === undefined || plan.sliceBy === undefined) return { sql: '', binds: [] }
-  return { sql: ` WHERE "${plan.sliceBy}" = ?`, binds: [slice] }
+export function sliceFilter(plan: StructuredPlan, slice: SliceValue | undefined, read?: Statement): Statement {
+  const parts: Statement[] = []
+  if (slice !== undefined && plan.sliceBy !== undefined) parts.push({ sql: `"${plan.sliceBy}" = ?`, binds: [slice] })
+  if (read) parts.push(read)
+  if (!parts.length) return { sql: '', binds: [] }
+  return { sql: ` WHERE ${parts.map((p) => p.sql).join(' AND ')}`, binds: parts.flatMap((p) => p.binds) }
 }
 
 // A snapshot batch: `reset` replaces what the client holds, `ready` says the reply

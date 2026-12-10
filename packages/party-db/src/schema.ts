@@ -10,6 +10,7 @@
 // the authority.
 
 import type { StandardSchemaV1 } from '@standard-schema/spec'
+import type { IR } from '@tanstack/db'
 
 // Who may perform a given CRUD verb on a collection. Enforced by the server at the
 // write gate, the snapshot, the `?since` backlog, and the fan-out
@@ -28,13 +29,27 @@ export type AccessGrant = { owner?: true; roles?: readonly string[] }
 
 export type VerbAccess = AccessPolicy | AccessGrant
 
+// What an expression read rule receives as its row: one ref per column, usable
+// wherever a live query's `row.column` goes (`eq(post.author_id, viewer.uid)`).
+export type RowRefs<T> = { readonly [K in keyof T]-?: IR.BasicExpression<T[K]> }
+
+// An expression read rule (cookbook 6): who may read a row, as an expression over
+// the row's columns and the viewer the room's `loadViewer` returns, or
+// `{ uid, roles }` when it loads nothing. The server lowers it to a SQL `WHERE`
+// for the snapshot and to a predicate for the `?since` delta and the fan-out
+// (docs/architecture.md §17).
+// Method syntax keeps `row` bivariant, so a collection typed by its rows still
+// fits the `PartyCollection<any>[]` a room takes.
+export type ReadRule<T = any, V = any> = { rule(row: RowRefs<T>, viewer: V): IR.BasicExpression<boolean> }['rule']
+
 // A single policy or grant applies to all four verbs; the object form sets them
 // per-verb, and any verb you DON'T name is denied ('none') — deny by default. So a
 // public, append-only catalog is `{ read: 'public', insert: 'authed' }`: everyone
-// reads, members add, nobody edits or deletes through CRUD.
-export type Access =
+// reads, members add, nobody edits or deletes through CRUD. Only `read` takes an
+// expression rule.
+export type Access<T = any> =
   | VerbAccess
-  | { read?: VerbAccess; insert?: VerbAccess; update?: VerbAccess; delete?: VerbAccess }
+  | { read?: VerbAccess | ReadRule<T>; insert?: VerbAccess; update?: VerbAccess; delete?: VerbAccess }
 
 // The columns of `T` that can hold a user id: a string or a number. `users.id` is
 // a SERIAL as often as it is a uuid, and we never ask you to change your tables,
@@ -64,7 +79,7 @@ export type PartyCollection<
   ownerColumn?: UidColumn<T>
   // Per-verb access rules. Omitted → 'public' on all four verbs, unless
   // `ownerColumn` is set, which defaults to 'owner' on all four.
-  access?: Access
+  access?: Access<T>
   // Load this collection by slice instead of whole: a client gets only the rows
   // whose `sliceBy` column matches what its live queries ask for, and only the
   // writes to those slices stream to it. Setting it makes the client collection
@@ -93,11 +108,11 @@ export type PartyCollection<
 //   - the object form → the named verbs; every verb you don't name is 'none'
 // The one spelling of these rules: the server's policies and the client's reset
 // both read it.
-export function accessFor(collection: PartyCollection<any>, verb: 'read' | 'insert' | 'update' | 'delete'): VerbAccess {
+export function accessFor(collection: PartyCollection<any>, verb: 'read' | 'insert' | 'update' | 'delete'): VerbAccess | ReadRule {
   const access = collection.access
   if (access === undefined) return collection.ownerColumn === undefined ? 'public' : 'owner'
   if (typeof access === 'string' || 'owner' in access || 'roles' in access) return access as VerbAccess
-  return (access as Partial<Record<typeof verb, VerbAccess>>)[verb] ?? 'none'
+  return (access as Partial<Record<typeof verb, VerbAccess | ReadRule>>)[verb] ?? 'none'
 }
 
 // Whether everyone reads the same rows of this collection, whoever they are. A
