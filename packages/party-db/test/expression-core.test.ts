@@ -50,12 +50,12 @@ const ids = (frames: SequencedBatch[], channel = 'posts') =>
 describe('expression read rules in the core', () => {
   it('refuses to start with an expression rule on a snapshot: false collection', async () => {
     const tailed = definePartyCollection({ name: 'posts', key: 'id', schema, snapshot: false, access: { read: rule } })
-    await expect(room([tailed]).core.init()).rejects.toThrow(/snapshot: false with an expression read rule/)
+    await expect(room([tailed]).core.init()).rejects.toThrow(/expression read rule and snapshot: false/)
   })
 
   it('refuses to start with an expression rule on a sliceBy collection', async () => {
     const sliced = definePartyCollection({ name: 'posts', key: 'id', schema, sliceBy: 'author_id', access: { read: rule } })
-    await expect(room([sliced]).core.init()).rejects.toThrow(/sliceBy with an expression read rule/)
+    await expect(room([sliced]).core.init()).rejects.toThrow(/expression read rule and sliceBy/)
   })
 
   it('calls loadViewer again after a failed load, with no refreshViewer', async () => {

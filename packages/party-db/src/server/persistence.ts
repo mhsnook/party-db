@@ -79,12 +79,12 @@ export interface PersistenceAdapter {
   // subscription (docs/architecture.md §18). Pass `channel` to snapshot that one
   // collection alone — what a client asks for when a collection re-registers and
   // its rows are gone (§8a). Pass `slice` too to read only the rows whose `sliceBy`
-  // column equals it. An unknown name returns no batches. `where` gives, per
+  // column equals it. An unknown name returns no batches. `readFilter` gives, per
   // channel, a SQLite boolean expression that a row must pass to be read: an
   // expression read rule, lowered for one viewer (docs/architecture.md §17).
   // Ignoring any argument is safe but wasteful: the caller filters the result down
   // to what it asked for, and marks a slice's batch itself.
-  snapshot(channel?: string, slice?: SliceValue, where?: (channel: string) => Statement | undefined): Promise<SequencedBatch[]>
+  snapshot(channel?: string, slice?: SliceValue, readFilter?: (channel: string) => Statement | undefined): Promise<SequencedBatch[]>
 
   // The delta a reconnecting client missed — oplog entries after `since`, in
   // order. Returns `null` when `since` predates what's still retained (compacted

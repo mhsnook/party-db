@@ -16,9 +16,10 @@
 //     uid claim is a string and an owner column can be an integer; SQLite's column
 //     affinity would match "1" to 1, and JS's `===` would not. Converting makes
 //     both sides match, which is what owner columns already do (`idOf`).
-//   - NULL and undefined leave every `inArray` list, and an empty list folds to
-//     false. SQLite answers `NULL IN ()` with false and JS with unknown, and
-//     `x IN (a, NULL)` with unknown where JS says false.
+//   - A NULL in an `inArray` list becomes `OR NULL` beside the list, and an
+//     empty list folds to false. SQLite and Postgres answer `x IN (a, NULL)` with
+//     unknown when x is not a, where JS says false; and `NULL IN ()` with false,
+//     where JS says unknown.
 //   - A subtree that names no column folds to a constant, evaluated once in JS.
 //     The viewer is baked in, so `eq(viewer.uid, 'admin')` never reaches SQL.
 //   - Range comparisons take number columns only, and a column compares only
@@ -29,7 +30,7 @@
 
 import { compileSingleRowExpression, IR } from '@tanstack/db'
 import type { ReadRule, RowRefs } from '../schema.ts'
-import { assertIdent, encode, type ColumnSpec } from './columns.ts'
+import { assertIdent, encode, ruleKindOf, type ColumnSpec, type RuleKind } from './columns.ts'
 import type { Statement } from './statements.ts'
 
 export type CompiledRead = {
@@ -38,9 +39,10 @@ export type CompiledRead = {
   where: Statement
 }
 
-type Kind = 'number' | 'text' | 'boolean'
+type Kind = RuleKind
 
 const COMPARISONS = new Set(['eq', 'gt', 'gte', 'lt', 'lte'])
+const SUPPORTED = new Set(['and', 'or', 'not', 'isNull', 'in', ...COMPARISONS])
 const RANGES = new Set(['gt', 'gte', 'lt', 'lte'])
 const SQL_OPS: Record<string, string> = { eq: '=', gt: '>', gte: '>=', lt: '<', lte: '<=' }
 
@@ -64,12 +66,15 @@ export function rowRefs<T>(): RowRefs<T> {
 // Compile `rule` for one viewer. `columns` is the schema's allowlist; a
 // schema-less collection cannot have an expression rule (`checkAccess`).
 export function compileRead(channel: string, rule: ReadRule, viewer: unknown, columns: ColumnSpec[]): CompiledRead {
-  const kinds = new Map(columns.flatMap((c) => (kindOf(c.tag) ? [[c.name, kindOf(c.tag)!] as const] : [])))
+  const kinds = new Map(columns.flatMap((c) => {
+    const kind = ruleKindOf(c)
+    return kind ? [[c.name, kind] as const] : []
+  }))
   const named = new Set<string>()
   const fail = (detail: string): never => {
     throw new ReadRuleError(channel, detail)
   }
-  const ctx = { channel, columns, kinds, named, fail }
+  const ctx = { columns, kinds, named, fail }
   const normalized = condition(normalize(rule(rowRefs(), viewer), ctx), ctx)
   const evaluate = compileSingleRowExpression(normalized)
   const used = [...named]
@@ -87,24 +92,20 @@ export function compileRead(channel: string, rule: ReadRule, viewer: unknown, co
 }
 
 type Context = {
-  channel: string
   columns: ColumnSpec[]
   kinds: Map<string, Kind>
   named: Set<string>
   fail: (detail: string) => never
 }
 
-function kindOf(tag: string | undefined): Kind | undefined {
-  if (tag === 'number') return 'number'
-  if (tag === 'string' || tag === 'enum') return 'text'
-  if (tag === 'boolean') return 'boolean'
-  return undefined
-}
-
 function asNumber(value: unknown): unknown {
   if (typeof value === 'bigint') return Number(value)
-  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value)
-  return value ?? null
+  return isNumeric(value) ? Number(value) : (value ?? null)
+}
+
+// a string that reads as one finite number, the way Postgres reads ' 1' as 1
+function isNumeric(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
 }
 
 // `expr` where a condition is expected: the whole rule, or an argument of and, or
@@ -126,8 +127,8 @@ function normalize(expr: unknown, ctx: Context): IR.BasicExpression {
     return ctx.fail(`returns ${describe(expr)}, not an expression built from eq, and, or, not, inArray or isNull`)
   }
   if (!refersToColumn(expr)) return new IR.Value(foldConstant(expr, ctx))
-  if (expr instanceof IR.PropRef) return columnRef(expr, ctx)
-  if (expr instanceof IR.Value) return expr
+  // a Value names no column, so the fold above returned it
+  if (!(expr instanceof IR.Func)) return columnRef(expr as IR.PropRef, ctx)
   const name = expr.name
   if (name === 'and' || name === 'or' || name === 'not') return new IR.Func(name, expr.args.map((arg) => condition(normalize(arg, ctx), ctx)))
   if (name === 'isNull') return new IR.Func(name, [normalize(expr.args[0], ctx)])
@@ -143,7 +144,7 @@ function refersToColumn(expr: unknown): boolean {
 }
 
 // A subtree with no column ref is the same for every row: evaluate it once.
-function foldConstant(expr: IR.BasicExpression, ctx: Context): boolean | null | unknown {
+function foldConstant(expr: IR.BasicExpression, ctx: Context): unknown {
   if (expr instanceof IR.Value) return expr.value
   checkFuncs(expr, ctx)
   const value: unknown = compileSingleRowExpression(expr)({})
@@ -152,7 +153,7 @@ function foldConstant(expr: IR.BasicExpression, ctx: Context): boolean | null | 
 
 function checkFuncs(expr: unknown, ctx: Context): void {
   if (!(expr instanceof IR.Func)) return
-  if (!['and', 'or', 'not', 'isNull', 'in', ...COMPARISONS].includes(expr.name)) {
+  if (!SUPPORTED.has(expr.name)) {
     ctx.fail(`uses ${expr.name}(), which has no exact SQL lowering`)
   }
   expr.args.forEach((arg) => checkFuncs(arg, ctx))
@@ -208,9 +209,10 @@ function normalizeIn(expr: IR.Func, ctx: Context): IR.BasicExpression {
   if (!(list instanceof IR.Value) || !Array.isArray(list.value)) return ctx.fail('uses inArray() without a list of values on the right')
   const column = columnRef(needle, ctx)
   const kind = columnKind(column, ctx)
-  const values = (list.value as unknown[]).filter((v) => v !== null && v !== undefined).map((v) => convert(v, kind, column.path[0]!, ctx))
-  if (!values.length) return new IR.Value(false)
-  return new IR.Func('in', [column, new IR.Value(values)])
+  const listed = list.value as unknown[]
+  const values = listed.filter((v) => v !== null && v !== undefined).map((v) => convert(v, kind, column.path[0]!, ctx))
+  const found = values.length ? new IR.Func('in', [column, new IR.Value(values)]) : new IR.Value(false)
+  return values.length < listed.length ? new IR.Func('or', [found, new IR.Value(null)]) : found
 }
 
 // A literal in the column's own type. A non-numeric string against a number
@@ -226,7 +228,7 @@ function convert(value: unknown, kind: Kind, column: string, ctx: Context): unkn
     return ctx.fail(`compares the ${kind} column "${column}" with ${describe(value)}`)
   }
   if (kind === 'text' && typeof value === 'number') return String(value)
-  if (kind === 'number' && typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value)
+  if (kind === 'number' && isNumeric(value)) return Number(value)
   return value
 }
 

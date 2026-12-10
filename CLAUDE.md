@@ -205,6 +205,10 @@ There is no lint gate yet (#75). The `test:pg` lane and `test/integration/pg-con
 need a real Postgres at `PG_URL`; without it they skip, so `pnpm test` stays green with no Docker.
 The README's Testing section has the `docker run` line CI uses.
 
+The access oracles never run Postgres. `test/postgres-equivalents.ts` lists the RLS
+answer each of their laws simulates, and where party-db differs on purpose;
+`test/pg/postgres-equivalents.test.ts` checks those answers against a real Postgres.
+
 **The examples are the userspace gate.** Nothing in `test/` sits outside the public surface,
 so the four example apps are the only thing that compiles party-db the way an app does —
 importing the built package by name, through its `exports`. CI typechecks, builds AND runs

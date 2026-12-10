@@ -100,6 +100,14 @@ export function canHoldUid(column: ColumnSpec): boolean {
   return column.tag === undefined || UID_TAGS.has(column.tag)
 }
 
+// The type an expression read rule compares a column as (read-rules.ts), or
+// undefined for a column a rule may only test with isNull.
+export type RuleKind = 'number' | 'text' | 'boolean'
+const RULE_KINDS: Readonly<Record<string, RuleKind>> = { number: 'number', bigint: 'number', string: 'text', enum: 'text', boolean: 'boolean' }
+export function ruleKindOf(column: ColumnSpec): RuleKind | undefined {
+  return column.tag === undefined ? undefined : RULE_KINDS[column.tag]
+}
+
 // JS value → a value SQLite can bind (null | number | string | bigint). Driven by
 // the value's own runtime type, so it needs no per-column info: a boolean is 0/1,
 // an object/array is JSON. Strings/numbers pass through; undefined/null → null.

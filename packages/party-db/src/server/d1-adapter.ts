@@ -29,7 +29,7 @@ import {
   readRowsStmts,
   replayFilter,
   resolveStructured,
-  sliceFilter,
+  snapshotWhere,
   snapshotBatch,
   snapshotPlans,
   structuredStmt,
@@ -168,7 +168,7 @@ export class D1Adapter implements PersistenceAdapter {
     const results = await this.d1.batch<Record<string, unknown>>([
       this.d1.prepare(`SELECT COALESCE(MAX(seq), 0) AS s FROM _oplog`),
       ...read.map((p) => {
-        const where = sliceFilter(p, slice, readFilter?.(p.name))
+        const where = snapshotWhere(p, slice, readFilter?.(p.name))
         return this.d1.prepare(`SELECT * FROM "${p.name}"${where.sql}`).bind(...where.binds)
       }),
     ])

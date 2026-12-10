@@ -29,7 +29,7 @@ import {
   readRowsStmts,
   replayFilter,
   resolveStructured,
-  sliceFilter,
+  snapshotWhere,
   snapshotBatch,
   snapshotPlans,
   structuredStmt,
@@ -277,7 +277,7 @@ export class PgAdapter implements PersistenceAdapter {
           out.push(snapshotBatch(plan, seq))
           continue
         }
-        const where = sliceFilter(plan, slice)
+        const where = snapshotWhere(plan, slice)
         const { rows } = await c.query(toPg(`SELECT * FROM "${plan.name}"${where.sql}`), where.binds.map(pgEncode))
         out.push(snapshotBatch(plan, seq, rows.map((r) => pgDecodeRow(r, plan.kinds))))
       }

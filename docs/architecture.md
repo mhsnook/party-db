@@ -779,9 +779,13 @@ give one verdict per row:
 
 The two agree only on a normalized expression, and `read-rules.ts` builds one
 first. A literal takes the type of the column it meets, so the uid claim `"1"`
-matches an integer owner `1`, as owner columns already do. NULLs leave every
-`inArray` list, and an empty list is false even for a NULL column, which is what
-SQLite and Postgres answer. A subtree that names no column folds to a constant. Some
+matches an integer owner `1`, as owner columns already do. A NULL in an
+`inArray` list makes a miss unknown, as SQL's `x IN (a, NULL)` does, so
+`not(inArray(…))` admits no row when the list holds a NULL. An empty list is false
+even for a NULL column, which is what SQLite and Postgres answer.
+`packages/party-db/test/postgres-equivalents.ts` lists each of these decisions
+beside the Postgres answer it matches or departs from, and the Postgres lane checks
+those answers. A subtree that names no column folds to a constant. Some
 rules are refused when they are compiled, because SQLite's affinity and JS's `===`
 answer them differently: a range comparison on a column that is not a number or
 against text, a boolean against a column that is not boolean (and the reverse), two columns of

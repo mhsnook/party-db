@@ -31,6 +31,17 @@
 // expression-rule collection, public ones included, until a load succeeds: a read
 // rule fails closed. A string policy never calls the loader, so it is unaffected.
 //
+// Postgres. The room plays cookbook 6 as RLS: the read rule is a SELECT policy,
+// the owner rules are INSERT, UPDATE and DELETE policies, a fresh connect is a
+// SELECT under the user's role, and host `commit()` is the table owner, which RLS
+// does not bind. `test/postgres-equivalents.ts` lists each law's Postgres answer and
+// where the room differs on purpose: an update or delete of another user's row is
+// a 403 here and matches no row there; an update of a missing row is a 409 here; a
+// failed `loadViewer` empties the collection here where a failing policy subquery
+// errors the SELECT there. The live-socket and prior-row laws have no Postgres
+// counterpart, since Postgres pushes nothing. The Postgres lane checks every
+// Postgres answer the list cites. This oracle never runs Postgres.
+//
 // The authority is cookbook 5 (the owner write rules and their 401/403/409
 // statuses), cookbook 6 and issue #33's Stage B notes (move-in, move-out,
 // refreshViewer), architecture §8 (a `?since` reconnect converges on what a fresh

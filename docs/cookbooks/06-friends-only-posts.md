@@ -196,7 +196,9 @@ A few comparisons behave the way SQL does, not the way `===` does:
 - A value takes the type of the column it meets. The uid `"1"` matches an integer
   `author_id` of `1`.
 - A comparison with `null` is unknown, and an unknown row is not shown.
-- `inArray` ignores `null` items, and an empty list matches no row.
+- An empty `inArray` list matches no row. A `null` in the list makes a miss unknown,
+  as in SQL, so `not(inArray(post.author_id, list))` hides every row when `list`
+  holds a `null`.
 - A comparison that names no column, such as `eq(viewer.uid, 'admin')`, is evaluated
   once when the rule compiles.
 

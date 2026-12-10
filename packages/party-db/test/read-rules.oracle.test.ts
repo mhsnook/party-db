@@ -17,8 +17,9 @@
 // NULL compared with anything is unknown, `not` keeps unknown unknown, and only
 // `true` admits the row. Before comparing, a literal takes the type of the column
 // it meets, so a uid claim "1" matches an integer owner 1; a literal that cannot
-// convert matches nothing. NULLs in an `inArray` list are dropped, and an empty
-// list is false even for a NULL column, which is what SQLite and Postgres say. A
+// convert matches nothing. A NULL in an `inArray` list makes a miss unknown, so
+// `not(inArray(x, ['a', null]))` admits no row, and an empty list is false even for
+// a NULL column; SQLite and Postgres say both. A
 // comparison that names no column is a constant, judged once in JS with strict
 // equality, so `eq(viewer.uid, 'admin')` never reaches SQL.
 //
@@ -35,6 +36,15 @@
 // boolean where a condition is expected, such as a number column alone or a `1`
 // inside `and` (SQLite reads a non-zero number as true, TanStack reads anything but
 // false and null as true).
+//
+// Postgres. A read rule plays the part of an RLS policy's `FOR SELECT USING (…)`,
+// and the viewer stands in for `current_setting(…)` and the tables a policy would
+// subquery. `test/postgres-equivalents.ts` lists which Postgres answer each of the
+// decisions above matches, and where it differs on purpose: text ranges, LIKE and
+// a boolean against 'true' are refused here and allowed there; a number against a
+// text column converts here and is an error there. The Postgres lane
+// (`test/pg/postgres-equivalents.test.ts`) checks every Postgres answer the list
+// cites. This oracle never runs Postgres.
 //
 // The authority is issue #33's Stage B notes ("one rule, two lowerings", "a parity
 // test runs a grid of rows × rules"), cookbook 6, and architecture §17's rule that
@@ -299,10 +309,12 @@ function judge(ast: RuleAst, row: Row, viewer: Viewer): Verdict {
       return compare('eq', plainValue(ast.left, viewer), plainValue(ast.right, viewer))
     case 'in': {
       const kind = KIND[ast.col]!
-      const list = (ast.list === 'friends' ? viewer.friends : (ast.list as Lit[])).filter((v) => v !== null).map((v) => toKind(v, kind))
-      if (!list.length) return false
+      const listed = ast.list === 'friends' ? viewer.friends : (ast.list as Lit[])
+      const list = listed.filter((v) => v !== null).map((v) => toKind(v, kind))
       const value = row[ast.col as keyof Row] as Lit
-      return value === null ? null : list.includes(value)
+      const hit = !list.length ? false : value === null ? null : list.includes(value)
+      // x IN (a, NULL) is x = a OR NULL
+      return list.length < listed.length && hit !== true ? null : hit
     }
     case 'like':
       throw new Error('like is always refused')
@@ -470,8 +482,8 @@ oracleProperty<History, Expected>({
         }),
       },
       {
-        name: 'not-in with a NULL in the list',
-        enters: ['row-visible', 'row-hidden'],
+        name: 'not-in with a NULL in the list admits no row',
+        enters: ['row-hidden', 'row-unknown'],
         build: () => ({
           rule: { op: 'not', arg: { op: 'in', col: 'tag', list: ['a', null], wrap: false } },
           viewer: { uid: null, friends: [] },
