@@ -85,7 +85,9 @@ export class PartyDbServer<Env extends Cloudflare.Env = Cloudflare.Env> extends 
   // whatever the rule reads about them, such as their friends. Called once per
   // user and cached in memory; a woken room calls it again on first use. Call
   // `refreshViewer(uid)` when what it reads changes. A throw denies the user every
-  // row of every expression-rule collection until the next load.
+  // row of every expression-rule collection, and the next read of that user calls
+  // it again. `roles` holds only the roles some read grant names; load any other
+  // role the rule needs here, from the uid.
   loadViewer?: LoadViewer
 
   private core!: PartyDbCore

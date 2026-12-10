@@ -112,16 +112,19 @@ export class Main extends PartyDbServer {
 
 The two hooks answer different questions. `auth` answers "who are you", on every
 request. `loadViewer` answers "what may you see", once per user. It receives
-`{ uid, roles }`, where `uid` is the `sub` claim `auth` resolved and `roles` are the
-user's roles. Without a `loadViewer`, the rule receives `{ uid, roles }` itself.
+`{ uid, roles }`, where `uid` is the `sub` claim `auth` resolved. `roles` holds only
+the roles some read grant in the room names, because those are the roles a socket
+keeps. If the rule needs another role, load it in `loadViewer` from the uid. Without
+a `loadViewer`, the rule receives `{ uid, roles }` itself.
 
 If `loadViewer` throws, that user reads nothing from any collection with an expression
-rule until the next load. A read rule fails closed.
+rule. party-db does not keep the failure, so the next read of that user calls
+`loadViewer` again. A read rule fails closed.
 
 ## Keeping the cache fresh
 
-The cache lives in memory. A room that hibernates or restarts loads each viewer again
-the first time it needs one. The friends list changes elsewhere, so the code that
+The cache lives in memory and keeps the 1,000 most recently used viewers. A room that
+hibernates or restarts loads each viewer again the first time it needs one. The friends list changes elsewhere, so the code that
 changes it tells the room:
 
 ```ts
@@ -182,6 +185,8 @@ SQLite and JavaScript would answer them differently:
 - a boolean compared with a column that is not boolean, or the reverse
 - two columns of different types
 - a column the schema does not declare, or a JSON column in a comparison
+- anything but a boolean where a condition is expected, such as a number column on
+  its own or a `1` inside `and`
 - any function other than the ten listed above, such as `like` or `upper`
 
 A refused rule reads as empty, and the error is logged.
@@ -208,8 +213,10 @@ A few comparisons behave the way SQL does, not the way `===` does:
    delta. A delta judged by today's viewer cannot take back a row that yesterday's viewer
    could read.
 4. **`loadViewer` runs inside the room's write queue.** A slow loader delays writes while
-   it runs. It runs once per user, and again after `refreshViewer` or a restart.
-5. **Not supported yet:** an expression rule on a `sliceBy` collection (the server
-   refuses it at start), a client-side predictor, and a SQL lowering for Postgres. On
+   it runs. It runs once per user, and again after `refreshViewer`, a failed load, or a
+   restart. A loader must not call the room's `commit()`, which waits on the same queue.
+5. **Not supported yet:** an expression rule on a `sliceBy` or `snapshot: false`
+   collection (the server refuses both at start), a client-side predictor, and a SQL
+   lowering for Postgres. On
    Postgres the rule filters in memory after the read, so the result is the same and the
    read is wider.

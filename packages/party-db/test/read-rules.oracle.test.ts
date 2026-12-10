@@ -31,7 +31,10 @@
 // comparison; a column compared with an expression; NaN, Infinity or an object as a
 // literal; an `inArray` whose left side is not a column or whose right side is not a
 // list; any function outside eq, gt, gte, lt, lte, and, or, not, inArray, isNull;
-// and a rule that returns something that is not an expression.
+// a rule that returns something that is not an expression; and anything but a
+// boolean where a condition is expected, such as a number column alone or a `1`
+// inside `and` (SQLite reads a non-zero number as true, TanStack reads anything but
+// false and null as true).
 //
 // The authority is issue #33's Stage B notes ("one rule, two lowerings", "a parity
 // test runs a grid of rows × rules"), cookbook 6, and architecture §17's rule that
@@ -70,6 +73,10 @@ type RuleAst =
   | { op: 'isNull'; col: Col }
   | { op: 'like'; left: { col: Col } | { viewer: 'uid' } }
   | { op: 'raw'; value: boolean | null }
+  // a column standing alone as a condition
+  | { op: 'bare'; col: Col }
+  // and(value, isNull(col)): a literal in a condition's place, beside a column
+  | { op: 'andWith'; value: 1 | 'a' | boolean | null; col: Col }
   | { op: 'and' | 'or'; args: RuleAst[] }
   | { op: 'not'; arg: RuleAst }
 type Row = { id: string; author: string | null; n: number | null; flag: boolean | null; tag: string | null; meta: { a: number } | null }
@@ -121,6 +128,11 @@ const leaf: fc.Arbitrary<RuleAst> = fc.oneof(
   },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('isNull' as const), col }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('raw' as const), value: fc.constantFrom(true, false, null) }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('bare' as const), col }) },
+  {
+    weight: 1,
+    arbitrary: fc.record({ op: fc.constant('andWith' as const), value: fc.constantFrom<1 | 'a' | boolean | null>(1, 'a', true, false, null), col: goodCol }),
+  },
   {
     weight: 1,
     arbitrary: fc.record({
@@ -166,6 +178,7 @@ const cleanLeaf: fc.Arbitrary<RuleAst> = fc.oneof(
     }),
   },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('isNull' as const), col: goodCol }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('bare' as const), col: fc.constant<Col>('flag') }) },
 )
 const tree = (leafArb: fc.Arbitrary<RuleAst>) =>
   fc.letrec<{ node: RuleAst }>((tie) => ({
@@ -225,6 +238,10 @@ function refused(ast: RuleAst, viewer: Viewer, top: boolean): boolean {
       return refused(ast.arg, viewer, false)
     case 'like':
       return true
+    case 'bare':
+      return KIND[ast.col] !== 'boolean'
+    case 'andWith':
+      return ast.value !== null && typeof ast.value !== 'boolean'
     case 'const':
       return false
     case 'isNull':
@@ -289,6 +306,12 @@ function judge(ast: RuleAst, row: Row, viewer: Viewer): Verdict {
     }
     case 'like':
       throw new Error('like is always refused')
+    case 'bare':
+      return row[ast.col as keyof Row] as boolean | null
+    case 'andWith': {
+      const vs = [ast.value as Verdict, row[ast.col as keyof Row] === null]
+      return vs.includes(false) ? false : vs.includes(null) ? null : true
+    }
     default: {
       const { left, right } = ast
       const column = ('col' in left ? left.col : (right as { col: Col }).col) as Col
@@ -347,6 +370,10 @@ function build(ast: RuleAst, row: RowRefs<Row>, viewer: Viewer): any {
       return isNull(ref(ast.col))
     case 'like':
       return like(side(ast.left), 'a%')
+    case 'bare':
+      return ref(ast.col)
+    case 'andWith':
+      return and(ast.value as any, isNull(ref(ast.col)))
     case 'const':
       return eq(side(ast.left), side(ast.right))
     case 'in': {
@@ -489,6 +516,11 @@ oracleProperty<History, Expected>({
           viewer: { uid: 'a', friends: [] },
           rows: [row('r0', { meta: { a: 1 } }), row('r1', {})],
         }),
+      },
+      {
+        name: 'a number column where a condition is expected',
+        enters: ['refused'],
+        build: () => ({ rule: { op: 'or', args: [{ op: 'bare', col: 'n' }, { op: 'bare', col: 'flag' }] }, viewer: { uid: null, friends: [] }, rows: [row('r0', { n: 2 })] }),
       },
       {
         name: 'a range comparison on a text column',

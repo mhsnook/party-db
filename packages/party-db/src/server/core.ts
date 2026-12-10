@@ -56,7 +56,8 @@ export type AuthHook = (req: Request) => WriteIdentity | null | Promise<WriteIde
 
 // Build what an expression read rule receives as its viewer (cookbook 6): the
 // user, plus whatever the rule reads about them, such as a friends list. Called
-// once per user and cached; `refreshViewer` rebuilds it.
+// once per user and cached; `refreshViewer` rebuilds it. `roles` holds only the
+// roles some read grant in the room names, because those are all a socket keeps.
 export type LoadViewer = (who: { uid: string | null; roles: readonly string[] }) => unknown
 
 // True when a request (or an already-parsed URL) is party-db traffic: the client
@@ -129,6 +130,8 @@ type Target = ((message: string) => void) | PartyDbConnection
 // the core's option fallbacks both read these, so the two host styles can't drift.
 export const DEFAULT_MAX_WRITE_BYTES = 1_048_576 // 1 MiB
 export const DEFAULT_MAX_WRITE_OPS = 1_000
+// how many users' loaded viewers a room keeps; the least recently used goes first
+const VIEWER_CACHE_SIZE = 1_000
 
 export class PartyDbCore {
   private adapter: PersistenceAdapter
@@ -257,6 +260,13 @@ export class PartyDbCore {
           'which party-db does not support yet: refreshViewer cannot resend a slice',
       )
     }
+    const tailedExpression = expression.filter((c) => c.snapshot === false)
+    if (tailedExpression.length) {
+      throw new Error(
+        `collection(s) ${tailedExpression.map((c) => `"${c.name}"`).join(', ')} combine snapshot: false with an expression read rule, ` +
+          'which party-db does not support: a reconnect and refreshViewer resend the channel as a snapshot, and it has none',
+      )
+    }
     if (expression.length && !this.connections) {
       throw new Error(
         `collection(s) ${expression.map((c) => `"${c.name}"`).join(', ')} read by an expression rule, ` +
@@ -304,16 +314,25 @@ export class PartyDbCore {
   }
 
   // `viewer` with what `loadViewer` returns for them, for the expression rules.
-  // A room without expression rules hands the viewer back as it is.
+  // A room without expression rules hands the viewer back as it is. A failed load
+  // is not kept, so the next read of that user tries the loader again.
   private loaded(viewer: Viewer): Promise<Viewer> {
     if (!this.expressionChannels.length) return Promise.resolve(viewer)
     const roles = [...(viewer.roles ?? [])].sort()
     const key = JSON.stringify([viewer.uid, roles])
-    let entry = this.viewers.get(key)
-    if (!entry) {
-      entry = { uid: viewer.uid, viewer: this.load({ uid: viewer.uid, roles }) }
-      this.viewers.set(key, entry)
+    const cached = this.viewers.get(key)
+    if (cached) {
+      // re-inserting keeps the Map in least-recently-used order for eviction
+      this.viewers.delete(key)
+      this.viewers.set(key, cached)
+      return cached.viewer
     }
+    const entry = { uid: viewer.uid, viewer: this.load({ uid: viewer.uid, roles }) }
+    this.viewers.set(key, entry)
+    if (this.viewers.size > VIEWER_CACHE_SIZE) this.viewers.delete(this.viewers.keys().next().value!)
+    void entry.viewer.then((loaded) => {
+      if (loaded.context === LOAD_FAILED && this.viewers.get(key) === entry) this.viewers.delete(key)
+    })
     return entry.viewer
   }
 
@@ -385,8 +404,9 @@ export class PartyDbCore {
       // reloads whole on every connect.
       if (delta && this.expressionChannels.length) {
         const expression = new Set(this.expressionChannels)
-        const reloaded = await this.adapter.snapshot(undefined, undefined, this.filterFor(who))
-        batches = [...delta.filter((b) => !expression.has(b.channel)), ...reloaded.filter((b) => expression.has(b.channel))]
+        const reloaded: SequencedBatch[] = []
+        for (const channel of this.expressionChannels) reloaded.push(...(await this.adapter.snapshot(channel, undefined, this.filterFor(who))))
+        batches = [...delta.filter((b) => !expression.has(b.channel)), ...reloaded]
       }
       this.sendVisible(send, batches.filter((b) => !this.sliceBy.has(b.channel)), who)
       if (conn) this.sliceRoutes()?.reset(conn)
@@ -720,8 +740,10 @@ export class PartyDbCore {
     onFail?: (conn: PartyDbConnection) => void,
   ): Promise<void> {
     const serialized = new Map<unknown, string>()
-    for (const conn of conns) {
-      const viewer = await this.loaded(conn.viewer)
+    const targets = [...conns]
+    const viewers = access.expression ? await Promise.all(targets.map((conn) => this.loaded(conn.viewer))) : targets.map((conn) => conn.viewer)
+    for (const [i, conn] of targets.entries()) {
+      const viewer = viewers[i]!
       const frame = visibleTo(access, batch, viewer)
       if (!frame) continue
       const shared = frame === batch ? batch : access.expression ? viewer : viewer.uid

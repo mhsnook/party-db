@@ -773,7 +773,9 @@ give one verdict per row:
   a snapshot no longer reads the whole table. A list becomes one JSON bind read back
   with `json_each`, so `inArray(post.author_id, viewer.friends)` has no bind-count
   ceiling. The predicate still runs over what the adapter returns, so an adapter
-  that ignores the filter is slower, never wrong. Postgres ignores it today.
+  that ignores the filter is slower, never wrong. Postgres ignores it today, and
+  the predicate reads a BIGINT or NUMERIC that Postgres returns as a string as a
+  number.
 
 The two agree only on a normalized expression, and `read-rules.ts` builds one
 first. A literal takes the type of the column it meets, so the uid claim `"1"`
@@ -783,16 +785,23 @@ SQLite and Postgres answer. A subtree that names no column folds to a constant. 
 rules are refused when they are compiled, because SQLite's affinity and JS's `===`
 answer them differently: a range comparison on a column that is not a number or
 against text, a boolean against a column that is not boolean (and the reverse), two columns of
-different types, and any function but `eq`, `gt`, `gte`, `lt`, `lte`, `and`, `or`,
-`not`, `inArray` and `isNull`. A rule that cannot compile, or a viewer whose loader
+different types, anything but a boolean where a condition is expected (SQLite reads
+a non-zero number as true, TanStack reads anything but `false` and `null` as true),
+and any function but `eq`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `not`, `inArray`
+and `isNull`. A rule that cannot compile, or a viewer whose loader
 threw, reads as empty: a read rule fails closed. The parity oracle
 (`test/read-rules.oracle.test.ts`) holds both lowerings to one model of these
 decisions.
 
 **The viewer** is what the room's `loadViewer({ uid, roles })` returns, or
-`{ uid, roles }` without one. The core loads it once per user and role set and keeps
-the same object, so the compiled rule is reused across fan-outs. The cache lives in
-memory: a woken room loads each viewer again on first use, inside the write queue.
+`{ uid, roles }` without one. `roles` holds only the roles some read grant names,
+since a socket's tags keep no others; a rule that needs another role loads it in
+`loadViewer`. The core loads the viewer once per user and role set and keeps the same
+object, so the compiled rule is reused across fan-outs. The cache lives in memory and
+holds the 1,000 most recently used viewers: a woken room loads each viewer again on
+first use, inside the write queue, and a fan-out loads its sockets' viewers in
+parallel. A failed load is not kept, so the next read of that user calls the loader
+again.
 When what the loader reads changes, the app calls `refreshViewer(uid)`, which loads
 the viewer again and sends each of the user's live sockets a `reset` snapshot of
 every expression-rule channel, in the write queue. Until then the old viewer keeps
@@ -816,8 +825,9 @@ unfriending while bob was offline left alice's friends-only post on his reconnec
 socket. Sending a delta again needs the cursor to say which viewer judged it.
 
 Not supported yet: an expression rule on a `sliceBy` collection (boot refuses it,
-because `refreshViewer` cannot resend a slice), a client-side predictor, and a
-Postgres lowering.
+because `refreshViewer` cannot resend a slice) or on a `snapshot: false` collection
+(boot refuses it, because a reconnect would reload it as an empty snapshot), a
+client-side predictor, and a Postgres lowering.
 
 ### What it costs, and where the queue's guarantee stops
 

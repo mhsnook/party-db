@@ -69,15 +69,17 @@ export function compileRead(channel: string, rule: ReadRule, viewer: unknown, co
   const fail = (detail: string): never => {
     throw new ReadRuleError(channel, detail)
   }
-  const normalized = normalize(rule(rowRefs(), viewer), { channel, columns, kinds, named, fail })
+  const ctx = { channel, columns, kinds, named, fail }
+  const normalized = condition(normalize(rule(rowRefs(), viewer), ctx), ctx)
   const evaluate = compileSingleRowExpression(normalized)
   const used = [...named]
   return {
-    // a row missing a column reads it as NULL, as SQL does
+    // A row missing a column reads it as NULL, as SQL does. Postgres hands back
+    // BIGINT and NUMERIC as strings, and the literals were converted to numbers.
     test: (row) => {
       const source = (row ?? {}) as Record<string, unknown>
       const filled: Record<string, unknown> = {}
-      for (const name of used) filled[name] = source[name] ?? null
+      for (const name of used) filled[name] = kinds.get(name) === 'number' ? asNumber(source[name]) : (source[name] ?? null)
       return evaluate(filled) === true
     },
     where: toSql(normalized),
@@ -99,6 +101,26 @@ function kindOf(tag: string | undefined): Kind | undefined {
   return undefined
 }
 
+function asNumber(value: unknown): unknown {
+  if (typeof value === 'bigint') return Number(value)
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value)
+  return value ?? null
+}
+
+// `expr` where a condition is expected: the whole rule, or an argument of and, or
+// or not. SQLite reads any non-zero number as true there, and TanStack's
+// evaluator reads anything but false and null as true, so only a boolean may stand
+// in a condition's place.
+function condition(expr: IR.BasicExpression, ctx: Context): IR.BasicExpression {
+  if (expr instanceof IR.Value && expr.value !== null && typeof expr.value !== 'boolean') {
+    return ctx.fail(`uses ${describe(expr.value)} where a condition is expected`)
+  }
+  if (expr instanceof IR.PropRef && ctx.kinds.get(expr.path[0]!) !== 'boolean') {
+    return ctx.fail(`uses the column "${expr.path[0]}" where a condition is expected; only a boolean column can stand alone`)
+  }
+  return expr
+}
+
 function normalize(expr: unknown, ctx: Context): IR.BasicExpression {
   if (!(expr instanceof IR.Func || expr instanceof IR.PropRef || expr instanceof IR.Value)) {
     return ctx.fail(`returns ${describe(expr)}, not an expression built from eq, and, or, not, inArray or isNull`)
@@ -107,7 +129,7 @@ function normalize(expr: unknown, ctx: Context): IR.BasicExpression {
   if (expr instanceof IR.PropRef) return columnRef(expr, ctx)
   if (expr instanceof IR.Value) return expr
   const name = expr.name
-  if (name === 'and' || name === 'or' || name === 'not') return new IR.Func(name, expr.args.map((arg) => normalize(arg, ctx)))
+  if (name === 'and' || name === 'or' || name === 'not') return new IR.Func(name, expr.args.map((arg) => condition(normalize(arg, ctx), ctx)))
   if (name === 'isNull') return new IR.Func(name, [normalize(expr.args[0], ctx)])
   if (name === 'in') return normalizeIn(expr, ctx)
   if (COMPARISONS.has(name)) return normalizeComparison(expr, ctx)
