@@ -264,10 +264,11 @@ export class PartyDbCore {
   }
 
   // `batch` as `viewer` may read it, or null for nothing to send. A channel the
-  // room does not serve has no policy and nothing to filter.
+  // room does not serve sends nothing: a removed collection's `_oplog` entries
+  // outlive it, and no policy means nobody was told they may read them (#66).
   private visible(batch: SequencedBatch, viewer: Viewer): SequencedBatch | null {
     const access = this.access.get(batch.channel)
-    return access ? visibleTo(access, batch, viewer) : batch
+    return access ? visibleTo(access, batch, viewer) : null
   }
 
   // Send each batch this viewer may read, in order. The one send loop behind
