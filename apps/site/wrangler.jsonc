@@ -1,0 +1,7 @@
+{
+  // The homepage is static assets only: the demo simulates its room in the browser.
+  "name": "party-db-site",
+  "compatibility_date": "2026-01-01",
+  "dev": { "ip": "127.0.0.1" },
+  "assets": { "directory": "./dist" }
+}
