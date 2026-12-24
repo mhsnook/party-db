@@ -66,6 +66,11 @@ describe('the core filters columns whatever the adapter returns', () => {
     expect(ops.map((op) => op.value)).toEqual(Array(4).fill({ id: 'a', name: 'Ann' }))
   })
 
+  it('starts with a field name that is not a SQL identifier', async () => {
+    const ops = await sentBy(z.object({ id: z.string(), name: z.string(), 'first-name': z.string().optional() }))
+    expect(ops.map((op) => op.value)).toEqual(Array(4).fill({ id: 'a', name: 'Ann' }))
+  })
+
   it('sends a schema-less row whole', async () => {
     const ops = await sentBy(undefined)
     expect(ops.map((op) => op.value)).toEqual(Array(4).fill(row))

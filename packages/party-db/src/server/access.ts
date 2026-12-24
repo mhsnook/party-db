@@ -13,7 +13,7 @@
 import type { SequencedBatch, WriteBatch, WriteEvent } from '../protocol.ts'
 import { accessFor, type AccessGrant, type AccessPolicy, type PartyCollection, type VerbAccess } from '../schema.ts'
 import type { WriteIdentity, WriteRejection } from './persistence.ts'
-import { canHoldUid, columnsOf, idOf, kindsOf } from './columns.ts'
+import { canHoldUid, columnsOf, fieldsOf, idOf } from './columns.ts'
 
 export type Verb = 'read' | WriteEvent['type']
 
@@ -105,12 +105,12 @@ export function accessOf(collection: PartyCollection<any>): CollectionAccess {
   const policies = policiesOf(collection)
   const read = policies.read
   const ownerRead = ownedBy(read)
-  const cols = columnsOf(collection.schema)
+  const fields = fieldsOf(collection.schema)
   return {
     policies,
     ownerColumn: collection.ownerColumn,
     key: collection.key,
-    columns: cols && new Set(kindsOf(cols, collection.key).keys()),
+    columns: fields && new Set([collection.key, ...fields]),
     open: Object.values(policies).every((rule) => rule === 'public'),
     ownerRead,
     needsPrior: ownerRead || ownedBy(policies.update) || ownedBy(policies.delete) || collection.sliceBy !== undefined,

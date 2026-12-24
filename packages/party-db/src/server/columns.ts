@@ -36,10 +36,21 @@ export function assertIdent(name: string): string {
 // call site.
 const JSON_TAGS: ReadonlySet<unknown> = new Set(['object', 'array', 'record', 'tuple', 'map', 'set'])
 
-export function columnsOf(schema: StandardSchemaV1 | undefined): ColumnSpec[] | null {
+function shapeOf(schema: StandardSchemaV1 | undefined): Record<string, unknown> | null {
   const shape = zodDef(schema)?.shape
-  if (!shape || typeof shape !== 'object') return null
-  return Object.entries(shape).map(([name, field]) => {
+  return shape && typeof shape === 'object' ? shape : null
+}
+
+// The field names a schema lists. Unlike `columnsOf` it accepts any name, since a
+// custom adapter may store its rows somewhere other than SQL.
+export function fieldsOf(schema: StandardSchemaV1 | undefined): string[] | null {
+  const shape = shapeOf(schema)
+  return shape && Object.keys(shape)
+}
+
+export function columnsOf(schema: StandardSchemaV1 | undefined): ColumnSpec[] | null {
+  const shape = shapeOf(schema)
+  return shape && Object.entries(shape).map(([name, field]) => {
     const tag = baseTagOf(field)
     return { name: assertIdent(name), kind: kindFromTag(tag), tag }
   })
