@@ -3,8 +3,10 @@
 ## Unreleased
 
 - **A write in flight survives the page unloading (#99).** `partyTransport` POSTs with
-  `keepalive`, within the browser's limits. An app changes nothing to get this.
-  `partyTransport({ keepalive: false })` turns it off.
+  `keepalive`, for up to 16 KiB and 32 writes in flight, and sends the rest without it.
+  An app changes nothing to get this. A page whose other scripts fill the browser's
+  64 KiB keepalive limit can have a write refused with a `TransportError`:
+  `partyTransport({ keepalive: false })` turns `keepalive` off.
 - **`pendingWrites()`, `onPendingWrites(listener)` and `whenIdle()` on `createPartyDb`
   (#99).** A write is pending until the server answers its POST. `whenIdle()` resolves
   once every write sent so far is answered or has failed.

@@ -235,10 +235,15 @@ keyed on `seq`.
 
 An unload cancels an ordinary `fetch`, so `partyTransport` sends each write with
 `keepalive`. The browser caps those (64 KiB of bodies in flight per document in the
-Fetch standard, 256 requests per top-level page in Chromium) and answers one over the
-cap with a network error. `claimKeepalive` counts what every transport on the page has
-in flight, stops at half the bytes and a quarter of the requests, and sends the rest
-without it. The room left over is for the app's own beacons.
+Fetch standard; 256 requests, and 512 KiB of URLs and headers, per top-level page in
+Chromium) and answers one over the cap with a network error. `claimKeepalive` counts what
+every transport on the page has in flight, stops at 16 KiB and 32 requests, and sends the
+rest without it.
+
+The room left over is for the page's other scripts, which we can't count. When they fill
+it, the browser refuses a write that an ordinary `fetch` would have sent. We don't send
+that write again without `keepalive`: the refusal looks the same as a connection that
+dropped after the commit, and only the app knows whether a repeat is safe.
 
 `pendingWrites()` and `whenIdle()` cover the POST, up to the server's answer, and not
 settlement. They answer "can this page go away?", and after the answer the page can't

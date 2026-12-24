@@ -512,10 +512,14 @@ so closing the tab or following a link to another page does not cancel it. There
 nothing to configure. A route change inside a single-page app never cancels a request.
 
 Browsers limit keepalive requests, and refuse one over the limit: 64 KiB of bodies in
-flight per page, `sendBeacon` included, and in Chromium 256 requests. When a page
-already has 32 KiB or 64 writes in flight, `partyTransport` sends the next write
-without `keepalive`. That write still goes out, but an unload can cancel it. Firefox
-supports `keepalive` from version 133.
+flight per page, `sendBeacon` included, and in Chromium 256 requests. So
+`partyTransport` uses `keepalive` for at most 16 KiB and 32 writes at a time, and sends
+the rest without it. Those still go out, but an unload can cancel them. Firefox supports
+`keepalive` from version 133.
+
+Other scripts share that limit. If an error reporter or a session recorder has more than
+48 KiB of its own keepalive requests in flight, the browser can refuse a write, which
+fails with a `TransportError`. If that happens in your app, set `keepalive: false`.
 
 `createPartyDb` also returns what an app needs to wait for its writes:
 

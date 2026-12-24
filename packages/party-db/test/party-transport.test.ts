@@ -230,8 +230,8 @@ describe('partyTransport keepalive', () => {
   it('sends a body over the limit without keepalive, counting bytes and not characters', async () => {
     const transport = partyTransport({ host: 'example.com', room: 'r1' })
     await transport.send(bodyOf(70_000))
-    await transport.send(bodyOf(20_000))
-    await transport.send(bodyOf(20_000, '字')) // 60,000 bytes
+    await transport.send(bodyOf(10_000))
+    await transport.send(bodyOf(10_000, '字')) // 30,000 bytes
     expect([kept(0), kept(1), kept(2)]).toEqual([false, true, false])
   })
 
@@ -239,13 +239,13 @@ describe('partyTransport keepalive', () => {
     const answers = holdPosts()
     const a = partyTransport({ host: 'example.com', room: 'r1' })
     const b = partyTransport({ host: 'example.com', room: 'r2' })
-    const first = a.send(bodyOf(20_000))
-    const second = b.send(bodyOf(20_000))
+    const first = a.send(bodyOf(10_000))
+    const second = b.send(bodyOf(10_000))
     expect([kept(0), kept(1)]).toEqual([true, false])
 
     answers[0]()
     await first
-    const third = b.send(bodyOf(20_000))
+    const third = b.send(bodyOf(10_000))
     expect(kept(2)).toBe(true)
     answers[1]()
     answers[2]()
@@ -255,11 +255,21 @@ describe('partyTransport keepalive', () => {
   it('gives room back after a write that failed', async () => {
     const transport = partyTransport({ host: 'example.com', room: 'r1' })
     Fake.fetch.mockRejectedValueOnce(new Error('Failed to fetch'))
-    await expect(transport.send(bodyOf(20_000))).rejects.toMatchObject({ name: 'TransportError' })
+    await expect(transport.send(bodyOf(10_000))).rejects.toMatchObject({ name: 'TransportError' })
     Fake.fetch.mockResolvedValueOnce({ ok: false, status: 409, text: async () => 'taken' })
-    await expect(transport.send(bodyOf(20_000))).rejects.toMatchObject({ name: 'WriteError' })
-    await transport.send(bodyOf(20_000))
+    await expect(transport.send(bodyOf(10_000))).rejects.toMatchObject({ name: 'WriteError' })
+    await transport.send(bodyOf(10_000))
     expect([kept(0), kept(1), kept(2)]).toEqual([true, true, true])
+  })
+
+  it('still sends a write where there is no TextEncoder to measure it', async () => {
+    vi.stubGlobal('TextEncoder', undefined)
+    try {
+      await partyTransport({ host: 'example.com', room: 'r1' }).send(bodyOf(10))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(kept(0)).toBe(false)
   })
 
   // Chromium refuses a page's 257th keepalive request in flight
