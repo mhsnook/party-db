@@ -3,5 +3,7 @@
   "name": "party-db-site",
   "compatibility_date": "2026-01-01",
   "dev": { "ip": "127.0.0.1" },
-  "assets": { "directory": "./dist" }
+  "assets": { "directory": "./dist" },
+  // `wrangler preview` refuses a config without this block, even an empty one
+  "previews": {}
 }
