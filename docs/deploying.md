@@ -36,7 +36,7 @@ repository), not as a Pages project. Then set:
 | Root directory | `apps/<app>`, e.g. `apps/example-react-rdbms` |
 | Build command | `pnpm install --frozen-lockfile && pnpm --filter party-db build && pnpm build` |
 | Deploy command | `pnpm exec wrangler deploy` |
-| Preview command | `npx wrangler preview`, Cloudflare's default |
+| Preview command | `pnpm exec wrangler preview` |
 | Build watch paths (include) | `apps/<app>/*`, `packages/party-db/*`, `pnpm-lock.yaml` |
 
 Why each part is there:
@@ -58,6 +58,9 @@ Why each part is there:
 A push to a branch other than `main` runs the Preview command, which deploys that branch
 at its own URL. Cloudflare comments the URL on the pull request.
 
+- **Previews have their own Root directory** in the dashboard, apart from production's.
+  Set both to `apps/<app>`. From the repo root, the app is never built and `wrangler` is
+  not found.
 - **`wrangler preview` needs a `previews` block** in the app's `wrangler.jsonc`, and fails
   without one. The block can be empty.
 - **A preview does not inherit bindings.** Repeat each one inside `previews`, Durable
