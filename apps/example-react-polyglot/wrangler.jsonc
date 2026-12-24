@@ -9,5 +9,11 @@
   "durable_objects": {
     "bindings": [{ "name": "Main", "class_name": "Main" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Main"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Main"] }],
+  // a preview does not inherit bindings, and partyserver finds the room through `env`
+  "previews": {
+    "durable_objects": {
+      "bindings": [{ "name": "Main", "class_name": "Main" }]
+    }
+  }
 }
