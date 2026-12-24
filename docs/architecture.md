@@ -231,6 +231,24 @@ Why: resolving on the bare ack would drop the overlay before the authoritative
 row arrived — a flicker. Electric calls this `awaitTxId`; we implement our own,
 keyed on `seq`.
 
+### 7a. A POST outlives its page, and "pending" ends at the answer
+
+An unload cancels an ordinary `fetch`, so `partyTransport` sends each write with
+`keepalive`. The browser caps those (64 KiB of bodies in flight per document in the
+Fetch standard, 256 requests per top-level page in Chromium) and answers one over the
+cap with a network error. `claimKeepalive` counts what every transport on the page has
+in flight, stops at half the bytes and a quarter of the requests, and sends the rest
+without it. The room left over is for the app's own beacons.
+
+`pendingWrites()` and `whenIdle()` cover the POST, up to the server's answer, and not
+settlement. They answer "can this page go away?", and after the answer the page can't
+change whether the write commits. Waiting for the stream would also hold the app for the
+whole settle timeout whenever a write never streams back (#84). Settlement stays with
+`isPersisted`.
+
+There is no option per write: the default covers every write, and a write is made with
+TanStack DB's own API.
+
 ## 8. Reconnect is a delta, not a re-snapshot
 
 The client tracks its highest applied `seq` and sends `?since=<seq>` on every

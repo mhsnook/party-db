@@ -161,6 +161,8 @@ Four files hold the whole contract. Read them before changing anything under `sr
 - `applyBatch(sink, batch)` — `src/client/apply.ts`, the only place a batch reaches a collection
 - `SyncClient.reset` / `.onReset` — `src/client/sync-client.ts`, starting over under a new identity (`docs/architecture.md` §17)
 - `SeqTracker.observe` / `.waitFor` / `.rejectAll` / `.reset` — `src/client/seq-tracker.ts`, settlement with no transport attached
+- `PendingWrites.track` / `.whenIdle` — `src/client/pending-writes.ts`, the POSTs not answered yet (`docs/architecture.md` §7a)
+- `claimKeepalive(body)` — `src/client/keepalive.ts`, which POSTs may outlive the page
 - `sliceTargets(where, column)` / `ChannelSlices` / `SyncClient.registerSliced` — `src/client/slices.ts`, a `sliceBy` collection's subscriptions
 - `WriteError` / `TransportError` / `AuthError` / `ClosedError` / `DroppedError` / `toWriteReject` — `src/client/errors.ts`
 

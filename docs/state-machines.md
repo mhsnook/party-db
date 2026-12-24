@@ -334,6 +334,11 @@ stateDiagram-v2
 - **A write to a slice the writer isn't watching** times out in Settling. This is
   known and left out of §18's first version.
 - Only `TransportError` is retriable. party-db never retries a write itself.
+- **`pendingWrites()` counts the writes in Posting** (`src/client/pending-writes.ts`). A
+  reset or a `close()` does not end Posting: the write stays counted until the server
+  answers or the POST fails.
+- **An unload cancels Posting** only for a write sent without `keepalive`: the option is
+  off, or the page was at `claimKeepalive`'s limits.
 
 ---
 

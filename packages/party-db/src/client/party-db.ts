@@ -4,6 +4,8 @@
 import PartySocket from 'partysocket'
 import { SyncClient, type ResetReason, type Transport, type SyncClientOptions } from './sync-client.ts'
 import { wireCollections, type DbOf, type PartyCollectionConfig } from './collection.ts'
+import { guardUnload } from './guard-unload.ts'
+import { claimKeepalive } from './keepalive.ts'
 import { WriteError, TransportError, AuthError, toWriteReject } from './errors.ts'
 import { isSequencedBatch, parseFrame, PROTO_PARAM, PROTO_VALUE, type Cursor } from '../protocol.ts'
 
@@ -22,6 +24,10 @@ export function partyTransport(opts: {
   // the POST, `?token=<token>` on the connect (a WS upgrade can't set headers). A
   // function is re-read on every (re)connect / write, so a refreshed token sticks.
   token?: string | (() => string | undefined)
+  // send writes with `keepalive`, so one already sent still reaches the server when
+  // the page unloads (default true). A write over the browser's keepalive limits is
+  // sent without it.
+  keepalive?: boolean
 }): Transport {
   const party = opts.party ?? 'main'
   const tokenOf = () => (typeof opts.token === 'function' ? opts.token() : opts.token)
@@ -79,26 +85,34 @@ export function partyTransport(opts: {
       // PartySocket.fetch builds the party URL for us (host/scheme/route) — the
       // same room the socket is connected to.
       const token = tokenOf()
-      let res: Awaited<ReturnType<typeof PartySocket.fetch>>
+      let releaseKeepalive: (() => void) | undefined
       try {
-        res = await PartySocket.fetch(
-          { host: opts.host, room: opts.room, party, query: { [PROTO_PARAM]: PROTO_VALUE } },
-          {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              ...(token ? { authorization: `Bearer ${token}` } : {}),
+        let res: Awaited<ReturnType<typeof PartySocket.fetch>>
+        try {
+          const body = JSON.stringify(batches)
+          if (opts.keepalive !== false) releaseKeepalive = claimKeepalive(body)
+          res = await PartySocket.fetch(
+            { host: opts.host, room: opts.room, party, query: { [PROTO_PARAM]: PROTO_VALUE } },
+            {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                ...(token ? { authorization: `Bearer ${token}` } : {}),
+              },
+              body,
+              ...(releaseKeepalive ? { keepalive: true } : {}),
             },
-            body: JSON.stringify(batches),
-          },
-        )
-      } catch (cause) {
-        // the POST never got a response (offline, DNS, reset) — distinct from a
-        // server verdict, and retriable.
-        throw new TransportError('write request did not reach the server', { cause })
+          )
+        } catch (cause) {
+          // the POST never got a response (offline, DNS, reset) — distinct from a
+          // server verdict, and retriable.
+          throw new TransportError('write request did not reach the server', { cause })
+        }
+        if (!res.ok) throw new WriteError(res.status, await toWriteReject(res))
+        return await res.json()
+      } finally {
+        releaseKeepalive?.()
       }
-      if (!res.ok) throw new WriteError(res.status, await toWriteReject(res))
-      return res.json()
     },
     // the SyncClient sends only while `isOpen`, and again on every open, so
     // PartySocket's own queue for sends made while connecting never holds one of ours.
@@ -179,6 +193,26 @@ export function createPartyDb<const C extends readonly PartyCollectionConfig<any
     onReset(listener: (reason: ResetReason) => void): () => void {
       resetListeners.add(listener)
       return () => resetListeners.delete(listener)
+    },
+    // How many writes the server has not answered yet. An answer is a commit or a
+    // rejection; the row streaming back is settlement, which `isPersisted` reports.
+    pendingWrites(): number {
+      return client.pendingWrites()
+    },
+    // Called with the new count each time `pendingWrites()` changes. Returns an
+    // unsubscribe.
+    onPendingWrites(listener: (count: number) => void): () => void {
+      return client.onPendingWrites(listener)
+    },
+    // Resolves once every write sent before this call has been answered or has
+    // failed. It never rejects: a failure reaches the app through `isPersisted`.
+    whenIdle(): Promise<void> {
+      return client.whenIdle()
+    },
+    // Have the browser ask before the page closes while a write is pending. Returns
+    // a function that stops it.
+    guardUnload(): () => void {
+      return guardUnload(client)
     },
     close() {
       resetListeners.clear()

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A write in flight survives the page unloading (#99).** `partyTransport` POSTs with
+  `keepalive`, within the browser's limits. An app changes nothing to get this.
+  `partyTransport({ keepalive: false })` turns it off.
+- **`pendingWrites()`, `onPendingWrites(listener)` and `whenIdle()` on `createPartyDb`
+  (#99).** A write is pending until the server answers its POST. `whenIdle()` resolves
+  once every write sent so far is answered or has failed.
+- **`guardUnload()` on `createPartyDb` (#99).** Opt-in: the browser asks before the page
+  closes while a write is pending.
 - **A removed collection's history no longer replays (#66).** Its `_oplog` entries
   outlive it, and a connect with `?since` used to send them to every client,
   anonymous ones included, whatever the collection's read policy had been. A batch
