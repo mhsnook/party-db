@@ -2,9 +2,16 @@
 
 ## Unreleased - v0.3
 
-A write now survives the page unloading, and an app can wait for its writes. Two server
-fixes come with it. Nothing in the API was removed or renamed.
+A write now survives the page unloading, and an app can wait for its writes. Three server
+fixes come with it. Nothing in the API was removed or renamed, but one fix changes what
+clients receive: a column your schema does not list is no longer sent.
 
+- **Breaking: a column the schema does not list is never sent (#102).** The server read
+  whole rows, so a column your table has and your schema leaves out still reached every
+  client that could read the row. It is now dropped from snapshots, replays, the fan-out
+  and the write's answer, and is no longer written to the `_oplog`. Entries logged before
+  this release are filtered when they are read. If your app reads such a column, add it
+  to the schema. A collection with no schema still sends whole rows.
 - **A write in flight survives the page unloading (#99).** `partyTransport` POSTs with
   `keepalive`, for up to 16 KiB and 32 writes in flight, and sends the rest without it.
   An app changes nothing to get this. A page whose other scripts fill the browser's

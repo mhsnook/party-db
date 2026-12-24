@@ -110,8 +110,9 @@ describe('decode (SQLite value → schema shape)', () => {
     expect(decode('hi', 'scalar')).toBe('hi')
     expect(decode(null, 'boolean')).toBeNull()
   })
-  it('decodeRow applies kinds per column and passes unknown columns through', () => {
+  it('decodeRow applies kinds per column and drops a column the schema does not list', () => {
     const kinds = new Map([
+      ['id', 'scalar'],
       ['done', 'boolean'],
       ['meta', 'json'],
     ] as const)
@@ -119,7 +120,6 @@ describe('decode (SQLite value → schema shape)', () => {
       id: 'a',
       done: true,
       meta: { x: true },
-      extra: 7,
     })
   })
 })

@@ -45,6 +45,12 @@ export function columnsOf(schema: StandardSchemaV1 | undefined): ColumnSpec[] | 
   })
 }
 
+// Every column a row may carry off the server, with its kind: the ones the schema
+// lists, and the key, which a client cannot place a row without.
+export function kindsOf(cols: ColumnSpec[], key: string): Map<string, ColumnKind> {
+  return new Map([[key, 'scalar'], ...cols.map((c): [string, ColumnKind] => [c.name, c.kind])])
+}
+
 // Every Zod v4 node carries its definition at `_zod.def` — an own property on the
 // instance, and the one spelling shared by `zod`, `zod/mini`, and `zod/v4/core`.
 // (`_def` is a prototype alias for the same object; we read the canonical one.)
@@ -120,14 +126,17 @@ export function decode(raw: unknown, kind: ColumnKind): unknown {
   return raw
 }
 
-// Decode a whole RETURNING row: known columns by their kind, unknown columns
-// (generated/extra columns not in the schema) passed through untouched.
+// Decode a whole RETURNING row: each column in `kinds` by its kind. A column the
+// schema does not list is dropped, so it never reaches a reader or the `_oplog`.
 export function decodeRow(
   row: Record<string, unknown>,
   kinds: Map<string, ColumnKind>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(row)) out[k] = decode(v, kinds.get(k) ?? 'scalar')
+  for (const [k, v] of Object.entries(row)) {
+    const kind = kinds.get(k)
+    if (kind) out[k] = decode(v, kind)
+  }
   return out
 }
 
@@ -164,6 +173,9 @@ export function pgDecodeRow(
   kinds: Map<string, ColumnKind>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(row)) out[k] = pgDecode(v, kinds.get(k) ?? 'scalar')
+  for (const [k, v] of Object.entries(row)) {
+    const kind = kinds.get(k)
+    if (kind) out[k] = pgDecode(v, kind)
+  }
   return out
 }

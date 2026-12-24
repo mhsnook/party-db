@@ -13,7 +13,7 @@
 import type { SequencedBatch, WriteBatch, WriteEvent } from '../protocol.ts'
 import { accessFor, type AccessGrant, type AccessPolicy, type PartyCollection, type VerbAccess } from '../schema.ts'
 import type { WriteIdentity, WriteRejection } from './persistence.ts'
-import { canHoldUid, columnsOf, idOf } from './columns.ts'
+import { canHoldUid, columnsOf, idOf, kindsOf } from './columns.ts'
 
 export type Verb = 'read' | WriteEvent['type']
 
@@ -48,6 +48,8 @@ export type CollectionAccess = {
   policies: Policies
   ownerColumn?: string
   key: string
+  // the columns a reader may be sent, or null when no schema lists them
+  columns: ReadonlySet<string> | null
   // every verb is 'public': behaves exactly as a collection with no declaration
   open: boolean
   // reads depend on the ROW's owner, so the fan-out has to know who owned it
@@ -103,10 +105,12 @@ export function accessOf(collection: PartyCollection<any>): CollectionAccess {
   const policies = policiesOf(collection)
   const read = policies.read
   const ownerRead = ownedBy(read)
+  const cols = columnsOf(collection.schema)
   return {
     policies,
     ownerColumn: collection.ownerColumn,
     key: collection.key,
+    columns: cols && new Set(kindsOf(cols, collection.key).keys()),
     open: Object.values(policies).every((rule) => rule === 'public'),
     ownerRead,
     needsPrior: ownerRead || ownedBy(policies.update) || ownedBy(policies.delete) || collection.sliceBy !== undefined,
@@ -217,6 +221,30 @@ function checkGrant(name: string, where: string, grant: AccessGrant): void {
 }
 
 // ---- reads ----
+
+// `batch` without the columns the schema does not list. The bundled adapters
+// already drop them from rows they read; this also covers `_oplog` entries logged
+// under an older schema, and custom adapters.
+export function declaredOnly(access: CollectionAccess, batch: SequencedBatch): SequencedBatch {
+  const { columns } = access
+  if (!columns) return batch
+  let changed = false
+  const ops = batch.ops.map((op) => {
+    const value = pickColumns(op.value, columns)
+    const previousValue = op.previousValue && pickColumns(op.previousValue, columns)
+    if (value === op.value && previousValue === op.previousValue) return op
+    changed = true
+    return previousValue ? { ...op, value, previousValue } : { ...op, value }
+  })
+  return changed ? { ...batch, ops } : batch
+}
+
+// The same object back when there is nothing to drop, so a clean row costs no copy.
+function pickColumns(row: Record<string, unknown>, columns: ReadonlySet<string>): Record<string, unknown> {
+  const names = Object.keys(row)
+  if (names.every((name) => columns.has(name))) return row
+  return Object.fromEntries(names.filter((name) => columns.has(name)).map((name) => [name, row[name]]))
+}
 
 // Whether `viewer` may see `row` under a read policy.
 export function canRead(access: CollectionAccess, row: unknown, viewer: Viewer): boolean {
