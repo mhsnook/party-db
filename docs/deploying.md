@@ -61,6 +61,9 @@ at its own URL. Cloudflare comments the URL on the pull request.
 - **Previews have their own Root directory** in the dashboard, apart from production's.
   Set both to `apps/<app>`. From the repo root, the app is never built and `wrangler` is
   not found.
+- **A branch keeps the build settings it started with.** Cloudflare copies them when it
+  creates the branch's preview. If you change them in the dashboard, an older branch still
+  fails: push its commits under a new branch name.
 - **`wrangler preview` needs a `previews` block** in the app's `wrangler.jsonc`, and fails
   without one. The block can be empty.
 - **A preview does not inherit bindings.** Repeat each one inside `previews`, Durable
