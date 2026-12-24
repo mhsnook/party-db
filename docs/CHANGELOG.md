@@ -23,9 +23,9 @@ fixes come with it. Nothing in the API was removed or renamed.
 - **Fixed: `constraint` on a 409 names the SQLite constraint exactly (#91).** On Durable
   Object SQLite and D1 it ended in a stray colon (`UNIQUE: todos.id:`), a `NOT NULL`
   came back as `NULL`, and a `UNIQUE` over several columns named only the first. It is
-  now `UNIQUE: todos.id`, `NOT NULL: todos.text` and `UNIQUE: c.a, c.b`. If your app
-  matches the old text of `WriteError.constraint`, update the match. Postgres names are
-  unaffected.
+  now `UNIQUE: todos.id`, `NOT NULL: todos.text` and `UNIQUE: c.a, c.b`. A foreign key is
+  `FOREIGN KEY`, since SQLite does not say which one failed. If your app matches the old
+  text of `WriteError.constraint`, update the match. Postgres names are unaffected.
 
 In the repo, with no effect on the package:
 

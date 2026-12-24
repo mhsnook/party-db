@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { SELF } from 'cloudflare:test'
+import { env, runInDurableObject, SELF } from 'cloudflare:test'
 import type { WriteAck, WriteReject } from '../../src/protocol.ts'
 import { connect, insert, partyUrl, post, roomHeader } from './helpers.ts'
 
@@ -104,6 +104,18 @@ describe('the POST envelope reports the database verdict', () => {
     ])
     expect(res.status).toBe(409)
     expect(((await res.json()) as WriteReject).constraint).toBe('NOT NULL: todos.text')
+  })
+
+  it('names a foreign key by its kind alone, since SQLite gives no target', async () => {
+    const room = 'reject-foreign-key'
+    expect((await post(room, insert('parent', 'has a child'))).status).toBe(200)
+    await runInDurableObject(env.Main.get(env.Main.idFromName(room)), (_room, state) => {
+      state.storage.sql.exec(`CREATE TABLE children (todo_id TEXT REFERENCES todos(id))`)
+      state.storage.sql.exec(`INSERT INTO children VALUES ('parent')`)
+    })
+    const res = await post(room, [{ channel: 'todos', ops: [{ type: 'delete', value: { id: 'parent' } }] }])
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as WriteReject).constraint).toBe('FOREIGN KEY')
   })
 
   it('rejects a malformed (non-array) body with 400', async () => {
