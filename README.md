@@ -366,6 +366,16 @@ Per room, as class fields on your `PartyDbServer` subclass:
 | `anonRole` | none | the Postgres role an anonymous write runs as, when `auth` is set. Postgres only |
 | `createAdapter()` | embedded SQLite | override to persist into D1 or Postgres |
 
+Per transport, on `partyTransport`:
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `host` | — | where the Worker runs |
+| `room` | — | the room to join |
+| `party` | `'main'` | which Durable Object binding serves the room |
+| `token` | none | the credential for a gated room; a function is read again on every connect and write |
+| `keepalive` | `true` | a write already sent survives the page unloading ([Leaving the page](#leaving-the-page)). `false` sends every write without it |
+
 Per client, the third argument of `createPartyDb`:
 
 | Option | Default | What it does |
@@ -494,6 +504,60 @@ way, with no page reload. Otherwise, call `close()` and stop rendering `db`. A
 deactivated user's client keeps redialing with backoff; once your own auth state
 says the user is gone, call `close()`.
 
+## Leaving the page
+
+A write you have made outlives the page. `partyTransport` POSTs it with
+[`keepalive`](https://developer.mozilla.org/en-US/docs/Web/API/RequestInit#keepalive),
+so closing the tab or following a link to another page does not cancel it. There is
+nothing to configure. A route change inside a single-page app never cancels a request.
+
+Browsers limit keepalive requests, and refuse one over the limit: 64 KiB of bodies in
+flight per page, `sendBeacon` included, and in Chromium 256 requests. So
+`partyTransport` uses `keepalive` for at most 16 KiB and 32 writes at a time, and sends
+the rest without it. Those still go out, but an unload can cancel them. Firefox supports
+`keepalive` from version 133.
+
+Other scripts share that limit. If an error reporter or a session recorder has more than
+48 KiB of its own keepalive requests in flight, the browser can refuse a write, which
+fails with a `TransportError`. If that happens in your app, set `keepalive: false`.
+
+`createPartyDb` also returns what an app needs to wait for its writes:
+
+| Function | What it does |
+| --- | --- |
+| `pendingWrites()` | how many writes the server has not answered yet |
+| `onPendingWrites(listener)` | calls `listener(count)` on every change; returns an unsubscribe |
+| `whenIdle()` | a promise that resolves once every write sent so far is answered or has failed |
+| `guardUnload()` | makes the browser ask before the page closes while a write is pending; returns a function that stops it |
+
+A write is pending until the server commits it or refuses it. The row may stream back a
+moment later: for that, await the transaction's `isPersisted.promise`. `whenIdle()` never
+rejects, so read a failure from `isPersisted` too.
+
+```tsx
+const party = createPartyDb(transport, [todos])
+
+// hold a full page load until the server has every write
+async function checkOut() {
+  await party.whenIdle()
+  location.href = '/checkout'
+}
+
+// a "Saving…" indicator
+function Saving() {
+  const count = useSyncExternalStore(party.onPendingWrites, party.pendingWrites)
+  return count > 0 ? <span>Saving…</span> : null
+}
+
+// ask before the tab closes on a pending write
+party.guardUnload()
+```
+
+party-db counts a write from the moment the collection sends it. If your app waits
+before it calls `insert()`, or holds an open transaction, party-db can't see that write:
+make it before you leave the page. `beforeunload` does not fire reliably on phones, and
+browsers show the question only to someone who has interacted with the page.
+
 ## Closing a client
 
 `createPartyDb(...)` returns a `close()`. It detaches the down-stream, fails
@@ -566,6 +630,9 @@ Paths are relative to `packages/party-db/`.
 | `src/client/sync-client.ts` | one stream + channel registry + `waitForSeq` settlement; asks for a snapshot when a collection re-registers |
 | `src/client/slices.ts` | a sliced collection's subscriptions: `where` → slices, refcounts, per-slice cursors |
 | `src/client/seq-tracker.ts` | pure settlement: per-channel high-water mark, waiters, timeout |
+| `src/client/pending-writes.ts` | which write POSTs are unanswered: `pendingWrites` / `onPendingWrites` / `whenIdle` |
+| `src/client/keepalive.ts` | which write POSTs go out with `keepalive`, under the browser's limits |
+| `src/client/guard-unload.ts` | `guardUnload` — a `beforeunload` listener held only while a write is pending |
 | `src/client/collection.ts` | `definePartyCollection` + collection wiring |
 | `src/client/party-db.ts` | `createPartyDb` / `partyTransport` — the headline API |
 | `src/client/errors.ts` | `WriteError` / `TransportError` / `AuthError` / `ClosedError` / `DroppedError` — classified write, auth & lifecycle failures |

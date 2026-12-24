@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SequencedBatch } from '../src/protocol.ts'
 import { AuthError } from '../src/client/errors.ts'
 
@@ -199,6 +199,89 @@ describe('partyTransport send', () => {
       name: 'TransportError',
       cause,
     })
+  })
+})
+
+describe('partyTransport keepalive', () => {
+  // a POST that stays open until the test answers it
+  const holdPosts = () => {
+    const answers: (() => void)[] = []
+    Fake.fetch.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          answers.push(() => resolve({ ok: true, status: 200, text: async () => '', json: async () => ({ accepted: [] }) })),
+        ),
+    )
+    return answers
+  }
+  const kept = (i: number) => writeInit(i).keepalive === true
+  const bodyOf = (length: number, char = 'x') => [
+    { channel: 'todos', ops: [{ type: 'insert' as const, value: { id: 'a', text: char.repeat(length) } }] },
+  ]
+  const instant = Fake.fetch.getMockImplementation()!
+  afterEach(() => void Fake.fetch.mockImplementation(instant))
+
+  it('sends a write with keepalive, unless the option turns it off', async () => {
+    await partyTransport({ host: 'example.com', room: 'r1' }).send(bodyOf(10))
+    await partyTransport({ host: 'example.com', room: 'r1', keepalive: false }).send(bodyOf(10))
+    expect([kept(0), kept(1)]).toEqual([true, false])
+  })
+
+  it('sends a body over the limit without keepalive, counting bytes and not characters', async () => {
+    const transport = partyTransport({ host: 'example.com', room: 'r1' })
+    await transport.send(bodyOf(70_000))
+    await transport.send(bodyOf(10_000))
+    await transport.send(bodyOf(10_000, '字')) // 30,000 bytes
+    expect([kept(0), kept(1), kept(2)]).toEqual([false, true, false])
+  })
+
+  it('shares one limit across every transport on the page, and gives room back as writes are answered', async () => {
+    const answers = holdPosts()
+    const a = partyTransport({ host: 'example.com', room: 'r1' })
+    const b = partyTransport({ host: 'example.com', room: 'r2' })
+    const first = a.send(bodyOf(10_000))
+    const second = b.send(bodyOf(10_000))
+    expect([kept(0), kept(1)]).toEqual([true, false])
+
+    answers[0]()
+    await first
+    const third = b.send(bodyOf(10_000))
+    expect(kept(2)).toBe(true)
+    answers[1]()
+    answers[2]()
+    await Promise.all([second, third])
+  })
+
+  it('gives room back after a write that failed', async () => {
+    const transport = partyTransport({ host: 'example.com', room: 'r1' })
+    Fake.fetch.mockRejectedValueOnce(new Error('Failed to fetch'))
+    await expect(transport.send(bodyOf(10_000))).rejects.toMatchObject({ name: 'TransportError' })
+    Fake.fetch.mockResolvedValueOnce({ ok: false, status: 409, text: async () => 'taken' })
+    await expect(transport.send(bodyOf(10_000))).rejects.toMatchObject({ name: 'WriteError' })
+    await transport.send(bodyOf(10_000))
+    expect([kept(0), kept(1), kept(2)]).toEqual([true, true, true])
+  })
+
+  it('still sends a write where there is no TextEncoder to measure it', async () => {
+    vi.stubGlobal('TextEncoder', undefined)
+    try {
+      await partyTransport({ host: 'example.com', room: 'r1' }).send(bodyOf(10))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(kept(0)).toBe(false)
+  })
+
+  // Chromium refuses a page's 257th keepalive request in flight
+  it('sends every write of a burst, with keepalive on fewer than the browser allows', async () => {
+    const answers = holdPosts()
+    const transport = partyTransport({ host: 'example.com', room: 'r1' })
+    const writes = Array.from({ length: 300 }, () => transport.send(bodyOf(1)))
+    const keptCount = Fake.fetch.mock.calls.filter((_, i) => kept(i)).length
+    expect(keptCount).toBeGreaterThan(0)
+    expect(keptCount).toBeLessThan(256)
+    for (const answer of answers) answer()
+    await expect(Promise.all(writes)).resolves.toHaveLength(300)
   })
 })
 

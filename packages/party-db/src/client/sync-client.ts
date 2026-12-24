@@ -6,6 +6,7 @@ import type { SyncConfigRes } from '@tanstack/db'
 import { applyBatch, type ChannelSink, type SliceApply } from './apply.ts'
 import { ChannelSlices, sliceTargets } from './slices.ts'
 import { SeqTracker, compareCursor, type CursorCompare } from './seq-tracker.ts'
+import { PendingWrites } from './pending-writes.ts'
 import { ClosedError, DroppedError, type AuthError } from './errors.ts'
 import { CLOSE_IDENTITY_CHANGED, isSequencedBatch } from '../protocol.ts'
 import type { Cursor, SequencedBatch, UpFrame, WriteAck, WriteBatch } from '../protocol.ts'
@@ -96,6 +97,7 @@ export class SyncClient {
   // applying it twice throws a duplicate-key error.
   private received?: Cursor
   private compare: CursorCompare
+  private posts = new PendingWrites()
   // bumped by every reset: a write whose POST was in flight across one belongs
   // to a collection that is gone
   private generation = 0
@@ -255,10 +257,27 @@ export class SyncClient {
     // arrive: fail now rather than POST and time out 30s from now.
     if (!this.transport) return Promise.reject(new ClosedError())
     const generation = this.generation
-    return this.transport.send(batches).then((ack) => {
+    const post = this.transport.send(batches)
+    this.posts.track(post)
+    return post.then((ack) => {
       if (generation !== this.generation) throw new DroppedError()
       return ack
     })
+  }
+
+  // Writes the server has not answered yet. A reset or `close()` leaves them counted
+  // and keeps the listeners: their POSTs are still out, and can still commit.
+  pendingWrites(): number {
+    return this.posts.count()
+  }
+
+  onPendingWrites(listener: (count: number) => void): () => void {
+    return this.posts.onChange(listener)
+  }
+
+  // Resolves once every write sent before this call has been answered or has failed.
+  whenIdle(): Promise<void> {
+    return this.posts.whenIdle()
   }
 
   // resolve once `seq` has been applied on the down-stream. This is the
