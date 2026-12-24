@@ -1,6 +1,9 @@
 # Changes
 
-## Unreleased
+## Unreleased - v0.3
+
+A write now survives the page unloading, and an app can wait for its writes. Two server
+fixes come with it. Nothing in the API was removed or renamed.
 
 - **A write in flight survives the page unloading (#99).** `partyTransport` POSTs with
   `keepalive`, for up to 16 KiB and 32 writes in flight, and sends the rest without it.
@@ -17,6 +20,23 @@
   anonymous ones included, whatever the collection's read policy had been. A batch
   on a channel the room does not serve is now never sent. The entries still sit in
   the `_oplog` until compaction ages them out.
+- **Fixed: `constraint` on a 409 names the SQLite constraint exactly (#91).** On Durable
+  Object SQLite and D1 it ended in a stray colon (`UNIQUE: todos.id:`), a `NOT NULL`
+  came back as `NULL`, and a `UNIQUE` over several columns named only the first. It is
+  now `UNIQUE: todos.id`, `NOT NULL: todos.text` and `UNIQUE: c.a, c.b`. If your app
+  matches the old text of `WriteError.constraint`, update the match. Postgres names are
+  unaffected.
+
+In the repo, with no effect on the package:
+
+- **The repo is a pnpm workspace (#92).** The library is in `packages/party-db/`, and the
+  example apps are in `apps/`.
+- **party-db has a homepage, in `apps/site/` (#91).** Its demo simulates a room in the
+  browser.
+- **`docs/state-machines.md` is new (#88).** It describes the client's and the server's
+  states, and the edges still open.
+- **The example apps are on vite 6.4.6 (#96),** which fixes advisories in the dev server.
+  If you copied an example, update its vite.
 
 ## 2026-11-25 - v0.2.0
 
