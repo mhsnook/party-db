@@ -75,6 +75,9 @@ Vocabulary, used exactly this way everywhere:
 - **Access policies are enforced at four choke points** (`docs/architecture.md` §17): the
   write gate, the snapshot, the `?since` delta, and the fan-out. A public collection keeps
   the one-serialization broadcast. Host `commit()` skips the write gate, never the read filter.
+- **A column the schema does not list never leaves the room.** `declaredOnly`
+  (`src/server/access.ts`) filters everything the core sends, `_oplog` entries from an
+  older schema included (`docs/architecture.md` §5).
 - **An owner write reads the row as it stood BEFORE it, and routes by both owners.** The
   post-image alone cannot say a row left someone's reach, and the `_oplog` stores the
   post-image — so a row changing hands would strand on the old owner's client through every
@@ -176,7 +179,7 @@ Four files hold the whole contract. Read them before changing anything under `sr
 - `SqliteAdapter` / `D1Adapter` / `PgAdapter` — each implements `init` / `write` / `snapshot` / `replaySince`;
   `PgAdapter` adds `classifyError` and `verifyAnonRole`
 - `SliceRoutes` / `PartyDbConnection` / `PartyDbCore.disconnect` — `src/server/slices.ts`, routing a sliced write to its watchers
-- `policiesOf` / `gateWrite` / `needsPriorRow` / `applyPriorRows` / `opFor` / `visibleTo` / `audiencesOf` / `readersOf` / `viewerOf` / `viewerTags` / `viewerFromTags` / `assertConnectionId` / `rolesNamed` — `src/server/access.ts`, the access policies and role grants
+- `policiesOf` / `declaredOnly` / `gateWrite` / `needsPriorRow` / `applyPriorRows` / `opFor` / `visibleTo` / `audiencesOf` / `readersOf` / `viewerOf` / `viewerTags` / `viewerFromTags` / `assertConnectionId` / `rolesNamed` — `src/server/access.ts`, the access policies and role grants
   (`opFor` is the one op-level read filter; the snapshot, the delta, the fan-out and the ack all go through it)
 
 ## Commands

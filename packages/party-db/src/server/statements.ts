@@ -21,7 +21,7 @@
 import type { SequencedBatch, SliceValue, WriteEvent } from '../protocol.ts'
 import type { PartyCollection } from '../schema.ts'
 import { MissedUpdateError } from './persistence.ts'
-import { assertIdent, canHoldUid, columnsOf, decodeRow, encode, type ColumnKind, type ColumnSpec } from './columns.ts'
+import { assertIdent, canHoldUid, columnsOf, decodeRow, encode, kindsOf, type ColumnKind, type ColumnSpec } from './columns.ts'
 
 export type StructuredPlan = {
   kind: 'structured'
@@ -50,7 +50,7 @@ export function buildPlans(collections: PartyCollection<any>[]): Map<string, Pla
     plans.set(
       name,
       cols
-        ? { kind: 'structured', name, key, cols, kinds: new Map(cols.map((col) => [col.name, col.kind])), snapshot, sliceBy }
+        ? { kind: 'structured', name, key, cols, kinds: kindsOf(cols, key), snapshot, sliceBy }
         : { kind: 'blob', name, key, snapshot },
     )
   }

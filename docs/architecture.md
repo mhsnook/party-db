@@ -164,6 +164,27 @@ collection interface* — `{ name, key, schema }` — defined once and imported 
 client and server; they may be distinct `clientCollection` / `serverCollection`
 entities if their fill-in-value rules differ, but the interface is shared.
 
+The schema also decides which columns leave the server. A column your table has and
+your schema does not list is stored and never sent: not in a snapshot, a replay, the
+fan-out or a write's answer. A schema with `.passthrough()` changes nothing here; only
+the columns it names are sent. The key is always sent.
+
+The list comes from a Zod object schema, `.refine()` included. A collection with no
+schema (§5a), or with one we can't read columns from, such as a `.transform()`,
+`.readonly()` or union, has no list to filter by. Its rows go out whole. The rule covers
+the columns' values: a constraint error can still name one, and the contents of a JSON
+column are sent as they are.
+
+- **The core applies the rule** (`declaredOnly` in `access.ts`), so it holds for a custom
+  adapter, and for `_oplog` entries logged while an older schema still listed the column.
+- **The bundled adapters drop the column as they decode a row,** so a row they read is
+  logged without it. A delete or a `previousValue` is logged as the client sent it.
+- **`commit()` returns filtered rows too** (§14), the same ones it broadcasts.
+- **They still read with `SELECT *`.** Naming the columns would fail every read of a table
+  that lacks one the schema lists, such as an optional field only the client uses.
+- **A client cannot write the column either.** The server writes only the columns the
+  schema lists, so an unlisted column gets its value from the database.
+
 This ability to maintain transactional integrity means that what you currently
 implement as RPC functions, where you write one table, and then another, and
 another, in a specific order, that matters for the integrity checks in the

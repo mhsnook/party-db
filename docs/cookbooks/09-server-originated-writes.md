@@ -48,7 +48,8 @@ through it is what puts the row in both places.
 ## What you get back, and what you don't
 
 `commit()` returns the sequenced batches: the rows the database actually
-committed (defaults, serials, generated columns), each with its `seq`.
+committed (defaults, serials, generated columns), each with its `seq`. They hold only
+the columns your schema lists. To read any other column, query the table.
 
 ```ts
 const [batch] = await this.commit([{ channel: 'notes', ops: [{ type: 'insert', value: note }] }])

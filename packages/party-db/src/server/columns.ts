@@ -36,13 +36,30 @@ export function assertIdent(name: string): string {
 // call site.
 const JSON_TAGS: ReadonlySet<unknown> = new Set(['object', 'array', 'record', 'tuple', 'map', 'set'])
 
-export function columnsOf(schema: StandardSchemaV1 | undefined): ColumnSpec[] | null {
+function shapeOf(schema: StandardSchemaV1 | undefined): Record<string, unknown> | null {
   const shape = zodDef(schema)?.shape
-  if (!shape || typeof shape !== 'object') return null
-  return Object.entries(shape).map(([name, field]) => {
+  return shape && typeof shape === 'object' ? shape : null
+}
+
+// The field names a schema lists. Unlike `columnsOf` it accepts any name, since a
+// custom adapter may store its rows somewhere other than SQL.
+export function fieldsOf(schema: StandardSchemaV1 | undefined): string[] | null {
+  const shape = shapeOf(schema)
+  return shape && Object.keys(shape)
+}
+
+export function columnsOf(schema: StandardSchemaV1 | undefined): ColumnSpec[] | null {
+  const shape = shapeOf(schema)
+  return shape && Object.entries(shape).map(([name, field]) => {
     const tag = baseTagOf(field)
     return { name: assertIdent(name), kind: kindFromTag(tag), tag }
   })
+}
+
+// Every column a row may carry off the server, with its kind: the ones the schema
+// lists, and the key, which a client cannot place a row without.
+export function kindsOf(cols: ColumnSpec[], key: string): Map<string, ColumnKind> {
+  return new Map([[key, 'scalar'], ...cols.map((c): [string, ColumnKind] => [c.name, c.kind])])
 }
 
 // Every Zod v4 node carries its definition at `_zod.def` — an own property on the
@@ -120,14 +137,17 @@ export function decode(raw: unknown, kind: ColumnKind): unknown {
   return raw
 }
 
-// Decode a whole RETURNING row: known columns by their kind, unknown columns
-// (generated/extra columns not in the schema) passed through untouched.
+// Decode a whole RETURNING row: each column in `kinds` by its kind. A column the
+// schema does not list is dropped, so it never reaches a reader or the `_oplog`.
 export function decodeRow(
   row: Record<string, unknown>,
   kinds: Map<string, ColumnKind>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(row)) out[k] = decode(v, kinds.get(k) ?? 'scalar')
+  for (const [k, v] of Object.entries(row)) {
+    const kind = kinds.get(k)
+    if (kind) out[k] = decode(v, kind)
+  }
   return out
 }
 
@@ -164,6 +184,9 @@ export function pgDecodeRow(
   kinds: Map<string, ColumnKind>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(row)) out[k] = pgDecode(v, kinds.get(k) ?? 'scalar')
+  for (const [k, v] of Object.entries(row)) {
+    const kind = kinds.get(k)
+    if (kind) out[k] = pgDecode(v, kind)
+  }
   return out
 }

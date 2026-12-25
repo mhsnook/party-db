@@ -33,6 +33,7 @@ import {
   applyPriorRows,
   audiencesOf,
   checkAccess,
+  declaredOnly,
   gateWrite,
   MAX_ROLE_TAGS,
   readersOf,
@@ -268,7 +269,7 @@ export class PartyDbCore {
   // outlive it, and no policy means nobody was told they may read them (#66).
   private visible(batch: SequencedBatch, viewer: Viewer): SequencedBatch | null {
     const access = this.access.get(batch.channel)
-    return access ? visibleTo(access, batch, viewer) : null
+    return access ? visibleTo(access, declaredOnly(access, batch), viewer) : null
   }
 
   // Send each batch this viewer may read, in order. The one send loop behind
@@ -551,7 +552,11 @@ export class PartyDbCore {
   // queue, so no other write can change that row between the check and the commit.
   private commitSection(batches: WriteBatch[], identity?: WriteIdentity, viewer?: Viewer): Promise<SequencedBatch[]> {
     return this.serialize(async () => {
-      const sequenced = await this.adapter.write(await this.withPriorRows(batches, viewer), identity)
+      const written = await this.adapter.write(await this.withPriorRows(batches, viewer), identity)
+      const sequenced = written.map((batch) => {
+        const access = this.access.get(batch.channel)
+        return access ? declaredOnly(access, batch) : batch
+      })
       // broadcast only after the commit succeeds, inline inside the queued
       // section, which is what keeps broadcast order == seq order.
       for (const batch of sequenced) this.fanOut(batch)
