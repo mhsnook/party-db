@@ -9,9 +9,11 @@ clients receive: a column your schema does not list is no longer sent.
 - **Breaking: a column the schema does not list is never sent (#102).** The server read
   whole rows, so a column your table has and your schema leaves out still reached every
   client that could read the row. It is now dropped from snapshots, replays, the fan-out
-  and the write's answer, and is no longer written to the `_oplog`. Entries logged before
-  this release are filtered when they are read. If your app reads such a column, add it
-  to the schema. A collection with no schema still sends whole rows.
+  and the write's answer. `_oplog` entries logged before this release are filtered when
+  they are read. `commit()` returns the filtered rows too, so host code no longer gets
+  the column from its result. If your app or your host code reads such a column, add it
+  to the schema. The rule needs a Zod object schema: a collection with no schema, or one
+  wrapped in `.transform()`, `.readonly()` or a union, has no column list to filter by.
 - **A write in flight survives the page unloading (#99).** `partyTransport` POSTs with
   `keepalive`, for up to 16 KiB and 32 writes in flight, and sends the rest without it.
   An app changes nothing to get this. A page whose other scripts fill the browser's

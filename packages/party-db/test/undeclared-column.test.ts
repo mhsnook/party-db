@@ -32,6 +32,18 @@ describeUndeclaredColumn('D1 stand-in', async () => {
   }
 })
 
+it('the adapters keep the key when the schema leaves it out', async () => {
+  const collections = [definePartyCollection<any>({ name: 'people', key: 'id', schema: z.object({ name: z.string() }) })]
+  const insert = `INSERT INTO people (id, name, owner) VALUES ('a', 'Ann', 'ann')`
+  const { engine, db } = memoryEngine()
+  const fake = new FakeD1()
+  for (const target of [db, fake.db]) target.exec(`${PEOPLE_DDL}; ${insert}`)
+  for (const adapter of [new SqliteAdapter(engine, collections), new D1Adapter(asD1(fake), collections)]) {
+    await adapter.init()
+    expect((await adapter.snapshot())[0].ops[0].value).toEqual({ id: 'a', name: 'Ann' })
+  }
+})
+
 describe('the core filters columns whatever the adapter returns', () => {
   const row = { id: 'a', name: 'Ann', secret: 'hidden' }
   const batch: SequencedBatch = { channel: 'people', seq: 1, ops: [{ type: 'update', value: row, previousValue: row }] }
