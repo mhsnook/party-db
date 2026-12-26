@@ -1,6 +1,6 @@
-// The checks behind "a column the schema leaves out never leaves the room", run by
-// each lane against its own engine. The table has a `secret` column with a default,
-// so every stored row holds it; the room's schema does not list it.
+// The checks behind "a hidden column never leaves the room", run by each lane against
+// its own engine. The table has a `secret` column with a default, so every stored row
+// holds it. The room hides it by leaving it out of the schema, or with `serverOnly`.
 
 import { describe, it, expect } from 'vitest'
 import { z } from 'zod'
@@ -12,7 +12,12 @@ import type { SequencedBatch, WriteAck, WriteEvent } from '../../src/protocol.ts
 export const PEOPLE_DDL = `CREATE TABLE people (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL, secret TEXT NOT NULL DEFAULT 'hidden')`
 
 const peopleSchema = z.object({ id: z.string(), name: z.string(), owner: z.string() })
-const olderSchema = peopleSchema.extend({ secret: z.string().optional() })
+const withSecret = peopleSchema.extend({ secret: z.string().optional() })
+
+const hiding = {
+  'the schema leaves out': { schema: peopleSchema },
+  'serverOnly names': { schema: withSecret, serverOnly: ['secret'] },
+}
 
 const VIEWER = { uid: 'ann', roles: [] }
 
@@ -20,18 +25,23 @@ const VIEWER = { uid: 'ann', roles: [] }
 export type PeopleStore = {
   adapter: (collections: PartyCollection<any>[]) => PersistenceAdapter
   oplog: () => Promise<unknown>
+  secrets: () => Promise<string[]>
 }
 
-export function describeUndeclaredColumn(engine: string, open: () => Promise<PeopleStore>) {
+export function describeHiddenColumn(engine: string, open: () => Promise<PeopleStore>) {
   const shapes = {
     public: {},
     'owner-only': { ownerColumn: 'owner' },
     sliced: { sliceBy: 'owner' },
   } as const
 
-  describe.each(Object.entries(shapes))(`${engine}: a column the schema leaves out, on a %s collection`, (shape, options) => {
-    async function room(store: PeopleStore, schema: z.ZodType<any> = peopleSchema) {
-      const collections = [definePartyCollection<any>({ name: 'people', key: 'id', schema, ...options })]
+  const cases = Object.entries(hiding).flatMap(([how, hidden]) =>
+    Object.entries(shapes).map(([shape, options]) => ({ how, shape, hidden: { ...hidden, ...options }, shown: { schema: withSecret, ...options } })),
+  )
+
+  describe.each(cases)(`${engine}: a column $how, on a $shape collection`, ({ how, shape, hidden, shown }) => {
+    async function room(store: PeopleStore, options: Partial<PartyCollection<any>> = hidden) {
+      const collections = [definePartyCollection<any>({ name: 'people', key: 'id', ...options })]
       const broadcasts: SequencedBatch[] = []
       const core = new PartyDbCore({
         collections,
@@ -41,10 +51,13 @@ export function describeUndeclaredColumn(engine: string, open: () => Promise<Peo
       })
       await core.init()
 
+      const send = (op: WriteEvent) => {
+        const body = JSON.stringify([{ channel: 'people', ops: [op] }])
+        return core.handleWrite(new Request('https://example.com/', { method: 'POST', body }))
+      }
       const post = async (op: WriteEvent) => {
         broadcasts.length = 0
-        const body = JSON.stringify([{ channel: 'people', ops: [op] }])
-        const res = await core.handleWrite(new Request('https://example.com/', { method: 'POST', body }))
+        const res = await send(op)
         expect(res.status).toBe(200)
         return { ack: (await res.json()) as WriteAck, broadcasts: [...broadcasts] }
       }
@@ -59,7 +72,8 @@ export function describeUndeclaredColumn(engine: string, open: () => Promise<Peo
         }
         return frames.flatMap((frame) => frame.ops)
       }
-      return { post, load }
+      const commit = (op: WriteEvent) => core.commit([{ channel: 'people', ops: [op] }])
+      return { send, post, load, commit, broadcasts }
     }
 
     const ann = { id: 'a', name: 'Ann', owner: 'ann' }
@@ -91,12 +105,52 @@ export function describeUndeclaredColumn(engine: string, open: () => Promise<Peo
       expect(JSON.stringify(await store.oplog())).not.toContain('secret')
     })
 
-    it('is not replayed from entries logged while the schema still listed it', async () => {
+    it('is not replayed from entries logged while clients were still sent it', async () => {
       const store = await open()
-      await (await room(store, olderSchema)).post({ type: 'insert', value: ann })
+      await (await room(store, shown)).post({ type: 'insert', value: ann })
       expect(JSON.stringify(await store.oplog())).toContain('secret')
       const { load } = await room(store)
       expect(await load(0)).toEqual([{ type: 'insert', value: ann }])
+    })
+
+    if (how !== 'serverOnly names') return
+
+    it('is written by commit(), and is not in its result, its fan-out or the _oplog', async () => {
+      const store = await open()
+      const { commit, broadcasts } = await room(store)
+      const inserted = await commit({ type: 'insert', value: { ...ann, secret: 'one' } })
+      expect(await store.secrets()).toEqual(['one'])
+      expect(inserted[0].ops[0].value).toEqual(ann)
+
+      const updated = await commit({ type: 'update', value: { id: 'a', secret: 'two' } })
+      expect(await store.secrets()).toEqual(['two'])
+      expect(updated[0].ops[0].value).toEqual(ann)
+
+      expect(broadcasts.length).toBeGreaterThanOrEqual(2)
+      expect(JSON.stringify([broadcasts, await store.oplog()])).not.toMatch(/secret|one|two/)
+    })
+
+    it('is refused in a client insert or update, and nothing is stored', async () => {
+      const store = await open()
+      const { send, commit } = await room(store)
+      const refused = { error: 'only the server writes "secret" (channel: people)', channel: 'people' }
+      const insert = await send({ type: 'insert', value: { ...ann, secret: 'mine' } })
+      expect([insert.status, await insert.json()]).toEqual([400, refused])
+      expect(await store.secrets()).toEqual([])
+
+      await commit({ type: 'insert', value: { ...ann, secret: 'one' } })
+      const update = await send({ type: 'update', value: { id: 'a', secret: null } })
+      expect([update.status, await update.json()]).toEqual([400, refused])
+      expect(await store.secrets()).toEqual(['one'])
+    })
+
+    it('may be in the old row a client sends with an update or a delete', async () => {
+      const { post } = await room(await open())
+      await post({ type: 'insert', value: ann })
+      const stale = { ...ann, secret: 'hidden' }
+      const updated = await post({ type: 'update', value: { id: 'a', name: 'Anna' }, previousValue: stale })
+      const deleted = await post({ type: 'delete', value: stale })
+      expect(JSON.stringify([updated, deleted])).not.toContain('secret')
     })
   })
 }

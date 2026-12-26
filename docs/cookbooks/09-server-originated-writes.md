@@ -49,7 +49,7 @@ through it is what puts the row in both places.
 
 `commit()` returns the sequenced batches: the rows the database actually
 committed (defaults, serials, generated columns), each with its `seq`. They hold only
-the columns your schema lists. To read any other column, query the table.
+the columns your clients may be sent. To read any other column, query the table.
 
 ```ts
 const [batch] = await this.commit([{ channel: 'notes', ops: [{ type: 'insert', value: note }] }])
@@ -68,6 +68,30 @@ await this.commit([
   { channel: 'notes', ops: notes.map((value) => ({ type: 'insert', value })) },
 ]) // both commit, or neither does
 ```
+
+## A column only the server sees
+
+Name a column in `serverOnly` to store it and never send it. Your `commit()` writes it
+like any other column.
+
+```ts
+const noteSchema = z.object({
+  id: z.string(),
+  text: z.string(),
+  prompt: z.string().optional(), // optional, because a client never has it
+})
+
+definePartyCollection({ name: 'notes', key: 'id', schema: noteSchema, serverOnly: ['prompt'] })
+```
+
+A client insert or update that names `prompt` is rejected 400. If clients insert into the
+table, make the column nullable or give it a default in the database.
+
+If no code of yours writes the column, leave it out of the schema instead: an unlisted
+column is never sent.
+
+The column's name still ships in your client bundle, since both sides import the schema.
+Only its values are private.
 
 ## Ordering and auth
 

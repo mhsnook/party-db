@@ -33,6 +33,7 @@ import {
   applyPriorRows,
   audiencesOf,
   checkAccess,
+  checkServerOnly,
   declaredOnly,
   gateWrite,
   MAX_ROLE_TAGS,
@@ -209,7 +210,10 @@ export class PartyDbCore {
   // types as something that cannot be a user id, an 'owner' policy on an adapter
   // that cannot read the prior row.
   private checkAccessConfig(): void {
-    for (const c of this.collections) checkAccess(c)
+    for (const c of this.collections) {
+      checkAccess(c)
+      checkServerOnly(c)
+    }
     // Reading a prior row is what an 'owner' update or delete is authorized
     // against AND what an 'owner' read is fanned out by, so one flag
     // (`CollectionAccess.needsPrior`) answers for both — the boot check and the
@@ -433,6 +437,17 @@ export class PartyDbCore {
       if (column !== undefined && column !== this.access.get(batch.channel)!.key && batch.ops.some((op) => op.type === 'update' && column in op.value)) {
         return Response.json(
           { error: `the slice column "${column}" cannot change (channel: ${batch.channel})`, channel: batch.channel } satisfies WriteReject,
+          { status: 400 },
+        )
+      }
+      // Only what an op would write is checked. A delete's value and an update's
+      // `previousValue` are the client's old copy of the row, which can still hold a
+      // column that was made private after the client loaded it.
+      const { serverOnly } = this.access.get(batch.channel)!
+      const named = serverOnly.find((name) => batch.ops.some((op) => op.type !== 'delete' && Object.hasOwn(op.value, name)))
+      if (named !== undefined) {
+        return Response.json(
+          { error: `only the server writes "${named}" (channel: ${batch.channel})`, channel: batch.channel } satisfies WriteReject,
           { status: 400 },
         )
       }

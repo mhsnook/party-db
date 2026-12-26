@@ -13,7 +13,7 @@
 import type { SequencedBatch, WriteBatch, WriteEvent } from '../protocol.ts'
 import { accessFor, type AccessGrant, type AccessPolicy, type PartyCollection, type VerbAccess } from '../schema.ts'
 import type { WriteIdentity, WriteRejection } from './persistence.ts'
-import { canHoldUid, columnsOf, fieldsOf, idOf } from './columns.ts'
+import { canHoldUid, columnsOf, fieldsOf, idOf, staysAbsent } from './columns.ts'
 
 export type Verb = 'read' | WriteEvent['type']
 
@@ -50,6 +50,8 @@ export type CollectionAccess = {
   key: string
   // the columns a reader may be sent, or null when no schema lists them
   columns: ReadonlySet<string> | null
+  // the columns only the server may write; never in `columns`
+  serverOnly: readonly string[]
   // every verb is 'public': behaves exactly as a collection with no declaration
   open: boolean
   // reads depend on the ROW's owner, so the fan-out has to know who owned it
@@ -105,12 +107,14 @@ export function accessOf(collection: PartyCollection<any>): CollectionAccess {
   const policies = policiesOf(collection)
   const read = policies.read
   const ownerRead = ownedBy(read)
-  const fields = fieldsOf(collection.schema)
+  const serverOnly: readonly string[] = collection.serverOnly ?? []
+  const fields = fieldsOf(collection.schema)?.filter((name) => !serverOnly.includes(name))
   return {
     policies,
     ownerColumn: collection.ownerColumn,
     key: collection.key,
-    columns: fields && new Set([collection.key, ...fields]),
+    columns: fields ? new Set([collection.key, ...fields]) : null,
+    serverOnly,
     open: Object.values(policies).every((rule) => rule === 'public'),
     ownerRead,
     needsPrior: ownerRead || ownedBy(policies.update) || ownedBy(policies.delete) || collection.sliceBy !== undefined,
@@ -173,6 +177,26 @@ export function checkAccess(collection: PartyCollection<any>): void {
   }
 }
 
+// Fail at boot on a `serverOnly` column the room cannot keep private, or cannot
+// run without sending.
+export function checkServerOnly(collection: PartyCollection<any>): void {
+  const { name, key, ownerColumn, sliceBy, schema } = collection
+  const serverOnly: readonly string[] = collection.serverOnly ?? []
+  if (!serverOnly.length) return
+  const fields = fieldsOf(schema)
+  if (!fields) throw new Error(`collection "${name}" sets serverOnly, which needs a Zod object schema to name its columns`)
+  for (const column of serverOnly) {
+    const at = `collection "${name}" names "${column}" in serverOnly`
+    if (!fields.includes(column)) throw new Error(`${at}, which its schema does not declare`)
+    for (const [option, used] of Object.entries({ key, ownerColumn, sliceBy })) {
+      if (used === column) throw new Error(`${at}, and it is the ${option}, which clients have to be sent`)
+    }
+    if (!staysAbsent(schema, column)) {
+      throw new Error(`${at}, so clients never have it: make it optional in the schema, with no default`)
+    }
+  }
+}
+
 // The declaration's own shape, before it is resolved. A key the resolver does not
 // read would otherwise deny silently: `{ role: 'editor' }` is not a grant, and
 // `{ roles: [...], read: 'public' }` is neither a grant nor the per-verb form.
@@ -222,7 +246,8 @@ function checkGrant(name: string, where: string, grant: AccessGrant): void {
 
 // ---- reads ----
 
-// `batch` without the columns the schema does not list. The bundled adapters
+// `batch` without the columns the schema does not list, or lists as `serverOnly`.
+// The bundled adapters
 // already drop them from rows they read; this also covers `_oplog` entries logged
 // under an older schema, and custom adapters.
 export function declaredOnly(access: CollectionAccess, batch: SequencedBatch): SequencedBatch {

@@ -75,9 +75,10 @@ Vocabulary, used exactly this way everywhere:
 - **Access policies are enforced at four choke points** (`docs/architecture.md` §17): the
   write gate, the snapshot, the `?since` delta, and the fan-out. A public collection keeps
   the one-serialization broadcast. Host `commit()` skips the write gate, never the read filter.
-- **A column the schema does not list never leaves the room.** `declaredOnly`
-  (`src/server/access.ts`) filters everything the core sends, `_oplog` entries from an
-  older schema included (`docs/architecture.md` §5).
+- **A column the schema does not list never leaves the room, nor does a `serverOnly` one.**
+  `declaredOnly` (`src/server/access.ts`) filters everything the core sends, `_oplog`
+  entries from an older schema included. A client insert or update that names a
+  `serverOnly` column is a 400 (`docs/architecture.md` §5).
 - **An owner write reads the row as it stood BEFORE it, and routes by both owners.** The
   post-image alone cannot say a row left someone's reach, and the `_oplog` stores the
   post-image — so a row changing hands would strand on the old owner's client through every
@@ -147,7 +148,7 @@ Four files hold the whole contract. Read them before changing anything under `sr
   `Omit<ChangeMessage, 'key'>`), `WriteBatch`, `SequencedBatch`, `Cursor`, `WriteAck`, `WriteReject`,
   and `SubscribeFrame` / `UnsubscribeFrame` — the frames a client sends UP the socket
   (`docs/architecture.md` §8a, §18).
-- **`src/schema.ts`** — `PartyCollection<T>` = `{ name, key, schema?, ownerColumn?, access?, sliceBy?, snapshot? }` (`access` takes a policy or an `AccessGrant` per verb), the one
+- **`src/schema.ts`** — `PartyCollection<T>` = `{ name, key, schema?, ownerColumn?, access?, sliceBy?, serverOnly?, snapshot? }` (`access` takes a policy or an `AccessGrant` per verb), the one
   collection interface both sides import, plus `definePartyCollection` for inference, `accessFor` (the one place the `access` shorthands resolve) and `readsPublic`, which a client reset keeps. `ownerColumn`
   is typed `UidColumn<T>` — a string or number column, since a `SERIAL` user id is as common as a
   uuid. Owners compare as text (`idOf`), so `user_id` 1 matches the `sub` claim "1".
@@ -179,7 +180,7 @@ Four files hold the whole contract. Read them before changing anything under `sr
 - `SqliteAdapter` / `D1Adapter` / `PgAdapter` — each implements `init` / `write` / `snapshot` / `replaySince`;
   `PgAdapter` adds `classifyError` and `verifyAnonRole`
 - `SliceRoutes` / `PartyDbConnection` / `PartyDbCore.disconnect` — `src/server/slices.ts`, routing a sliced write to its watchers
-- `policiesOf` / `declaredOnly` / `gateWrite` / `needsPriorRow` / `applyPriorRows` / `opFor` / `visibleTo` / `audiencesOf` / `readersOf` / `viewerOf` / `viewerTags` / `viewerFromTags` / `assertConnectionId` / `rolesNamed` — `src/server/access.ts`, the access policies and role grants
+- `policiesOf` / `checkServerOnly` / `declaredOnly` / `gateWrite` / `needsPriorRow` / `applyPriorRows` / `opFor` / `visibleTo` / `audiencesOf` / `readersOf` / `viewerOf` / `viewerTags` / `viewerFromTags` / `assertConnectionId` / `rolesNamed` — `src/server/access.ts`, the access policies and role grants
   (`opFor` is the one op-level read filter; the snapshot, the delta, the fan-out and the ack all go through it)
 
 ## Commands

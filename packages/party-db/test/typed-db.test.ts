@@ -54,6 +54,17 @@ describe('db is typed by collection name', () => {
     db.todos.insert({ id: 'a', text: 'x', done: false })
   })
 
+  it('lets serverOnly name optional columns only', () => {
+    const schema = todoSchema.extend({ note: z.string().optional() })
+    const todos = definePartyCollection({ name: 'todos', key: 'id', schema, serverOnly: ['note'] })
+    // @ts-expect-error — the row type would promise a value that is never sent
+    definePartyCollection({ name: 'todos', key: 'id', schema, serverOnly: ['text'] })
+    // @ts-expect-error — not a column
+    definePartyCollection({ name: 'todos', key: 'id', schema, serverOnly: ['nope'] })
+    const { db } = createPartyDb(transport, [todos])
+    expectTypeOf<RowOf<typeof db.todos>>().toEqualTypeOf<z.infer<typeof schema>>()
+  })
+
   it('keeps persist and client as they were', () => {
     const { persist, client } = createPartyDb(transport, [{ name: 'notes', key: 'id' }])
     expectTypeOf(persist).toBeFunction()

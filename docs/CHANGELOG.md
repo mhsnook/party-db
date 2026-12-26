@@ -14,6 +14,10 @@ clients receive: a column your schema does not list is no longer sent.
   the column from its result. If your app or your host code reads such a column, add it
   to the schema. The rule needs a Zod object schema: a collection with no schema, or one
   wrapped in `.transform()`, `.readonly()` or a union, has no column list to filter by.
+- **`serverOnly` on a collection.** `serverOnly: ['internal_note']` names columns your
+  server code writes with `commit()` and clients are never sent. A client insert or update
+  that names one is rejected 400. The column must be in the schema, optional and with no
+  default; the room refuses to start otherwise.
 - **A write in flight survives the page unloading (#99).** `partyTransport` POSTs with
   `keepalive`, for up to 16 KiB and 32 writes in flight, and sends the rest without it.
   An app changes nothing to get this. A page whose other scripts fill the browser's
