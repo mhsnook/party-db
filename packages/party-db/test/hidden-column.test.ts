@@ -56,6 +56,9 @@ describe('a serverOnly declaration the room cannot run is refused at startup', (
     required: z.string(),
     nullable: z.string().nullable(),
     defaulted: z.string().default('x'),
+    anything: z.any(),
+    orUndefined: z.union([z.string(), z.undefined()]),
+    exact: z.exactOptional(z.string()),
   })
   const start = (options: Partial<PartyCollection<any>>) => {
     const collections = [definePartyCollection<any>({ name: 'people', key: 'id', schema, ...options })]
@@ -70,13 +73,15 @@ describe('a serverOnly declaration the room cannot run is refused at startup', (
     ['a required column', { serverOnly: ['required'] }, 'make it optional'],
     ['a nullable column that is not optional', { serverOnly: ['nullable'] }, 'make it optional'],
     ['a column with a default', { serverOnly: ['defaulted'] }, 'with no default'],
+    ['z.any(), whose key Zod requires', { serverOnly: ['anything'] }, 'make it optional'],
+    ['a union with undefined, whose key Zod requires', { serverOnly: ['orUndefined'] }, 'make it optional'],
     ['no schema', { serverOnly: ['note'], schema: undefined }, 'needs a Zod object schema'],
   ])('%s', async (_, options, message) => {
     await expect(start(options)).rejects.toThrow(message)
   })
 
   it('and optional columns start', async () => {
-    await expect(start({ serverOnly: ['note', 'label'] })).resolves.toBeUndefined()
+    await expect(start({ serverOnly: ['note', 'label', 'exact'] })).resolves.toBeUndefined()
   })
 })
 

@@ -247,9 +247,8 @@ function checkGrant(name: string, where: string, grant: AccessGrant): void {
 // ---- reads ----
 
 // `batch` without the columns the schema does not list, or lists as `serverOnly`.
-// The bundled adapters
-// already drop them from rows they read; this also covers `_oplog` entries logged
-// under an older schema, and custom adapters.
+// The bundled adapters already drop them from rows they read; this also covers
+// `_oplog` entries logged under an older schema, and custom adapters.
 export function declaredOnly(access: CollectionAccess, batch: SequencedBatch): SequencedBatch {
   const { columns } = access
   if (!columns) return batch
@@ -262,6 +261,18 @@ export function declaredOnly(access: CollectionAccess, batch: SequencedBatch): S
     return previousValue ? { ...op, value, previousValue } : { ...op, value }
   })
   return changed ? { ...batch, ops } : batch
+}
+
+// `batch` with those columns gone from the row copies it carries and does not write:
+// a delete's value and an update's `previousValue`. An adapter logs both as given.
+export function declaredCopies(access: CollectionAccess, batch: WriteBatch): WriteBatch {
+  const { columns } = access
+  if (!columns) return batch
+  const ops = batch.ops.map((op) => {
+    if (op.type === 'delete') return { ...op, value: pickColumns(op.value, columns) }
+    return op.previousValue ? { ...op, previousValue: pickColumns(op.previousValue, columns) } : op
+  })
+  return { ...batch, ops }
 }
 
 // The same object back when there is nothing to drop, so a clean row costs no copy.

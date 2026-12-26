@@ -63,10 +63,14 @@ export function kindsOf(cols: ColumnSpec[], key: string): Map<string, ColumnKind
 
 // Whether a row may leave `name` out, and still has no value for it once the schema
 // has run. False for a required field, and for one with a default.
+//
+// Accepting `undefined` does not make a field optional: Zod requires the key of a
+// `z.any()`. `optin` is the flag its object parser goes by.
 export function staysAbsent(schema: StandardSchemaV1 | undefined, name: string): boolean {
-  const field = shapeOf(schema)?.[name] as StandardSchemaV1 | undefined
-  const result = field?.['~standard']?.validate(undefined)
-  return result !== undefined && 'value' in result && result.value === undefined
+  const field = shapeOf(schema)?.[name] as any
+  if (field?._zod?.optin !== 'optional') return false
+  const result = field['~standard'].validate(undefined)
+  return !('value' in result) || result.value === undefined
 }
 
 // Every Zod v4 node carries its definition at `_zod.def` — an own property on the

@@ -51,8 +51,8 @@ export function describeHiddenColumn(engine: string, open: () => Promise<PeopleS
       })
       await core.init()
 
-      const send = (op: WriteEvent) => {
-        const body = JSON.stringify([{ channel: 'people', ops: [op] }])
+      const send = (...ops: WriteEvent[]) => {
+        const body = JSON.stringify([{ channel: 'people', ops }])
         return core.handleWrite(new Request('https://example.com/', { method: 'POST', body }))
       }
       const post = async (op: WriteEvent) => {
@@ -113,6 +113,19 @@ export function describeHiddenColumn(engine: string, open: () => Promise<PeopleS
       expect(await load(0)).toEqual([{ type: 'insert', value: ann }])
     })
 
+    it('may be in the old row an op carries, and is neither sent nor logged', async () => {
+      const store = await open()
+      const { post, commit, broadcasts } = await room(store)
+      const stale = { ...ann, secret: 'hidden' }
+      await post({ type: 'insert', value: ann })
+      const updated = await post({ type: 'update', value: { id: 'a', name: 'Anna' }, previousValue: stale })
+      const deleted = await post({ type: 'delete', value: stale })
+      await post({ type: 'insert', value: ann })
+      const byHost = await commit({ type: 'delete', value: stale })
+      expect(byHost[0].ops[0].type).toBe('delete')
+      expect(JSON.stringify([updated, deleted, byHost, broadcasts, await store.oplog()])).not.toContain('secret')
+    })
+
     if (how !== 'serverOnly names') return
 
     it('is written by commit(), and is not in its result, its fan-out or the _oplog', async () => {
@@ -134,7 +147,7 @@ export function describeHiddenColumn(engine: string, open: () => Promise<PeopleS
       const store = await open()
       const { send, commit } = await room(store)
       const refused = { error: 'only the server writes "secret" (channel: people)', channel: 'people' }
-      const insert = await send({ type: 'insert', value: { ...ann, secret: 'mine' } })
+      const insert = await send({ type: 'insert', value: { ...ann, id: 'b' } }, { type: 'insert', value: { ...ann, secret: 'mine' } })
       expect([insert.status, await insert.json()]).toEqual([400, refused])
       expect(await store.secrets()).toEqual([])
 
@@ -142,15 +155,6 @@ export function describeHiddenColumn(engine: string, open: () => Promise<PeopleS
       const update = await send({ type: 'update', value: { id: 'a', secret: null } })
       expect([update.status, await update.json()]).toEqual([400, refused])
       expect(await store.secrets()).toEqual(['one'])
-    })
-
-    it('may be in the old row a client sends with an update or a delete', async () => {
-      const { post } = await room(await open())
-      await post({ type: 'insert', value: ann })
-      const stale = { ...ann, secret: 'hidden' }
-      const updated = await post({ type: 'update', value: { id: 'a', name: 'Anna' }, previousValue: stale })
-      const deleted = await post({ type: 'delete', value: stale })
-      expect(JSON.stringify([updated, deleted])).not.toContain('secret')
     })
   })
 }

@@ -34,6 +34,7 @@ import {
   audiencesOf,
   checkAccess,
   checkServerOnly,
+  declaredCopies,
   declaredOnly,
   gateWrite,
   MAX_ROLE_TAGS,
@@ -567,7 +568,11 @@ export class PartyDbCore {
   // queue, so no other write can change that row between the check and the commit.
   private commitSection(batches: WriteBatch[], identity?: WriteIdentity, viewer?: Viewer): Promise<SequencedBatch[]> {
     return this.serialize(async () => {
-      const written = await this.adapter.write(await this.withPriorRows(batches, viewer), identity)
+      const ready = (await this.withPriorRows(batches, viewer)).map((batch) => {
+        const access = this.access.get(batch.channel)
+        return access ? declaredCopies(access, batch) : batch
+      })
+      const written = await this.adapter.write(ready, identity)
       const sequenced = written.map((batch) => {
         const access = this.access.get(batch.channel)
         return access ? declaredOnly(access, batch) : batch

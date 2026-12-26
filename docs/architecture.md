@@ -177,8 +177,8 @@ column are sent as they are.
 
 - **The core applies the rule** (`declaredOnly` in `access.ts`), so it holds for a custom
   adapter, and for `_oplog` entries logged while an older schema still listed the column.
-- **The bundled adapters drop the column as they decode a row,** so a row they read is
-  logged without it. A delete or a `previousValue` is logged as the client sent it.
+- **The bundled adapters never log the column.** They drop it as they decode a row, and
+  the core drops it from a delete's value and a `previousValue` before the write.
 - **`commit()` returns filtered rows too** (§14), the same ones it broadcasts.
 - **They still read with `SELECT *`.** Naming the columns would fail every read of a table
   that lacks one the schema lists, such as an optional field only the client uses.
@@ -198,6 +198,8 @@ it, `commit()` can set it, and it is filtered everywhere an unlisted column is, 
   required one, and the room refuses to start on either.
 - **It cannot be the `key`, the `ownerColumn` or the `sliceBy` column.** The first places
   the row on the client; the other two route each frame, after the filter has run.
+- **A client that may delete and insert can still clear it,** by deleting the row and
+  inserting it again. The new row gets the database's default.
 - **A `commit()` that changes only this column still sends an update.** Its row looks
   unchanged to clients, but they can tell that a write happened.
 
