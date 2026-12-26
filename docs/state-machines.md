@@ -13,15 +13,15 @@ decision record for why each machine looks the way it does is
 | --- | --- | --- | --- | --- |
 | 1 | [Down-stream socket](#1-down-stream-socket) | client | PartySocket's `readyState`, `shouldReconnectOnClose` | half: PartySocket owns it |
 | 2 | [SyncClient lifecycle](#2-syncclient-lifecycle) | client | `transport`, `restarting`, `waitingForOpen`, `generation` | no |
-| 3 | [Channel registration](#3-channel-registration) | client | `sinks`, `pending`, `torndown`, `awaitingSnapshot`, `slicedChannels` | no |
+| 3 | [Channel registration](#3-channel-registration) | client | `sinks`, `scopes`, `pending`, `slicedChannels` | no |
 | 4 | [Collection status](#4-collection-status) | client | TanStack DB's `CollectionStatus` | yes, TanStack's |
-| 5 | [Slice subscription](#5-slice-subscription) | client | `ChannelSlices.entries`, `.cursors`, `.retired` | no |
-| 6 | [Settlement waiter and the cursors](#6-settlement-waiter-and-the-cursors) | client | `SeqTracker`, `SyncClient.received` | no |
+| 5 | [Scope](#5-scope) | client | `ChannelScopes.scopes`, `.released`, `.retired` | no |
+| 6 | [Settlement waiter](#6-settlement-waiter) | client | `SeqTracker`, `ChannelScopes.owed` | no |
 | 7 | [A write, client side](#7-a-write-client-side) | client | TanStack's `TransactionState`, plus `persist` | half |
 | 8 | [Room boot](#8-room-boot) | server | `PartyDbCore.init`, `PartyDbServer.onStart` | no |
 | 9 | [The serialize queue](#9-the-serialize-queue) | server | `PartyDbCore.queue` | no |
 | 10 | [A socket, server side](#10-a-socket-server-side) | server | partyserver connection, its tags and `state` | no |
-| 11 | [Connect cursor and the `_oplog` window](#11-connect-cursor-and-the-_oplog-window) | server | `_oplog` rows, `?since` | no |
+| 11 | [A cursor and the `_oplog` window](#11-a-cursor-and-the-_oplog-window) | server | `_oplog` rows, each subscribe's `since` | no |
 | 12 | [Slice routes](#12-slice-routes) | server | `SliceRoutes`, each socket's `SUBSCRIPTIONS_KEY` slot | no |
 | 13 | [A POST /write](#13-a-post-write) | server | the call stack of `handleWrite` | no |
 | 14 | [Row visibility per viewer](#14-row-visibility-per-viewer) | server | the prior row stamped on each op | no |
@@ -37,17 +37,24 @@ Every client machine below reacts to the same down-stream frames. Each frame is 
 
 | Frame | Flags | The room sends it for | The client |
 | --- | --- | --- | --- |
-| delta | none | the fan-out, and a `?since` replay | appends the ops |
-| snapshot | `reset`, `ready` | a cursorless or stale connect; `{ subscribe }` on an unsliced channel | truncates the channel, appends, marks it ready |
-| slice snapshot | `reset`, `ready`, `slice` | a slice subscribe with no usable `since` | deletes that slice's rows, appends, marks ready, settles the slice |
-| slice marker | `ready`, `slice`, no ops | a slice subscribe with a usable `since`, after its delta | marks ready, settles the slice |
-| tail marker | `reset`, `ready`, no ops | the snapshot of a `snapshot: false` collection | truncates, except on a public tail collection (see [edges](#edges-the-machines-leave-open)); marks ready |
+| live | none | the fan-out | appends the ops, unless their scope is catching up from its cursor (machine 5) |
+| delta | `ref` | a subscribe with a usable `since` | appends the ops |
+| marker | `ref`, `ready`, no ops | the end of that delta | marks the collection ready; the scope is caught up |
+| snapshot | `ref`, `reset`, `ready` | a subscribe with no usable `since` | truncates the channel, appends, marks ready; the scope is caught up |
+| slice delta, marker or snapshot | the same, plus `slice` | the same, for one slice | the same, but a snapshot deletes only that slice's rows |
+| tail marker | `ref`, `reset`, `ready`, no ops | the snapshot of a `snapshot: false` collection | truncates, marks ready |
+
+`ref` is the number the client put on the subscribe. It tells a reply from the fan-out,
+and this reply from the reply to an earlier ask. A connect that carries no subscribes is
+answered with the same frames, for every unsliced channel, without `ref` and without a
+marker.
 
 The read filter (`visibleTo`) never drops a `reset` or `ready` frame. It empties the
 ops instead, so a load that waits on the frame still settles.
 
-The client sends two frames up: `{ subscribe, slice?, since? }` and
-`{ unsubscribe, slice? }`. Every write goes up as a POST.
+The client sends two frames up: `{ subscribe, slice?, since?, ref? }` and
+`{ unsubscribe, slice? }`. Its first subscribes, one per unsliced channel, ride in the
+connect URL instead (`?subscribe=`). Every write goes up as a POST.
 
 ---
 
@@ -75,11 +82,12 @@ stateDiagram-v2
     Closed --> [*]
 ```
 
-- **Every dial** runs the `query` function again: `?proto=party-db`, `?since=` from
-  the SyncClient's cursor (omitted when it is undefined), and `?token=`.
+- **Every dial** runs the `query` function again: `?proto=party-db`, `?subscribe=` with
+  one subscribe per unsliced channel, each from its own cursor, and `?token=`. It sends
+  `?since=` instead when the subscribes are too long (machine 3).
 - **On close**, the close listeners run first, then the auth listeners. A 4001
   (`CLOSE_IDENTITY_CHANGED`) restarts the SyncClient inside this handler (machine 2),
-  so the redial that follows already reads an undefined cursor.
+  so the redial that follows already leaves the old identity's cursors out.
 - **1008 stops the redial.** `shouldReconnectOnClose` refuses it, and every
   `onAuthError` listener gets an `AuthError`. The party-db server never sends 1008:
   an app's own room-side check does.
@@ -120,15 +128,14 @@ stateDiagram-v2
 **Entering Restarting** (`restart` → `drop`) does all of this, in this order:
 
 1. Bumps `generation`, so a POST in flight resolves to `DroppedError` (machine 7).
-2. Forgets the cursor (`received = undefined`).
-3. Rejects every settlement waiter with `DroppedError` and forgets every mark.
-4. Clears `pending`.
-5. Empties and detaches every non-public channel (machine 3). A sliced channel gets a
-   delete per row instead of a truncate, and its `ChannelSlices` retires (machine 5).
-6. Calls the `onReset` listeners. `createPartyDb`'s listener runs `renew`, which puts a
+2. Rejects every settlement waiter with `DroppedError` and forgets every mark.
+3. Empties and detaches every non-public channel, with its `pending` frames and its
+   scopes' cursors (machine 3). A sliced channel gets a delete per row instead of a
+   truncate, and its `ChannelScopes` retires (machine 5).
+4. Calls the `onReset` listeners. `createPartyDb`'s listener runs `renew`, which puts a
    fresh TanStack collection in each emptied `db` slot and retires the old one.
 
-Errors from step 5 and step 6 are collected and thrown together after the last step,
+Errors from step 3 and step 4 are collected and thrown together after the last step,
 so one bad listener does not stop the others.
 
 **Leaving Restarting.** `reset()` calls `transport.reconnect()` in a `finally`, even
@@ -137,9 +144,10 @@ when a listener threw. A 4001 needs no call: PartySocket redials on its own.
 **While Gated**, `route` ignores every down frame and `sendFrame` drops every up
 frame. The old socket may still deliver frames that belong to the old identity.
 
-**On every open**, Gated or Live, the client resends `{ subscribe }` for each channel
-in `awaitingSnapshot`, and every slice subscription (machine 5). A new socket holds
-no subscriptions.
+**On every open**, Gated or Live, every slice asks again from its cursor (machine 5),
+because a new socket holds no subscriptions. An unsliced channel's answer is already on
+the way, unless its collection started over after the dial read its cursor, or the dial
+read nothing from this client. Then it asks too. `dialed` records what the dial read.
 
 Guards:
 
@@ -150,39 +158,46 @@ Guards:
 
 ### 3. Channel registration
 
-Per channel, in `SyncClient`. An unsliced channel and a sliced one follow different
-machines.
+Per channel, in `SyncClient`. This machine says where a channel's rows go; machine 5 says
+which rows they are. An unsliced channel and a sliced one follow different machines.
 
-**Unsliced channel.**
+**Unsliced channel.** `wireCollections` declares it, so it loads before its collection
+starts syncing.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Unseen
-    Unseen --> Registered: register, replays pending
+    [*] --> Declared: declare, wants the whole channel
+    Declared --> Registered: register, applies pending
     Registered --> TornDown: TanStack cleanup
-    TornDown --> AwaitingSnapshot: register, sends subscribe
-    AwaitingSnapshot --> Registered: reset and ready frame
-    AwaitingSnapshot --> TornDown: TanStack cleanup
     Registered --> TornDown: SyncClient reset, non-public
-    AwaitingSnapshot --> TornDown: SyncClient reset, non-public
+    TornDown --> Registered: register, wants the whole channel again
+    Declared --> Declared: SyncClient reset, non-public, starts over
 ```
 
-| State | Lives in | A down frame for this channel |
+| State | Lives in | A down frame its scope takes |
 | --- | --- | --- |
-| Unseen | nowhere | buffers in `pending` |
-| Registered | `sinks` | applies |
-| AwaitingSnapshot | `sinks` and `awaitingSnapshot` | applies; each socket open resends `{ subscribe }` |
-| TornDown | `torndown` | is dropped, if the transport has `sendFrame`; otherwise buffers in `pending` |
+| Declared | `scopes` | buffers in `pending`; a `reset` frame empties `pending` first |
+| Registered | `scopes` and `sinks` | applies |
+| TornDown | `scopes`, with no scope in it | is dropped |
 
 - **Stale cleanup.** TanStack can call an old sink's cleanup after the channel
   registered again. The cleanup checks `sinks.get(channel) === sink` and does nothing
   for an old sink.
-- **A public channel survives a reset.** `drop` skips it, so it stays Registered, and
-  the redial's cursorless snapshot replaces its rows in place.
-- **Without `sendFrame`**, AwaitingSnapshot never ends: nothing asks for the snapshot,
-  and only a `reset` + `ready` frame leaves the state. The collection stays `loading`
-  (architecture §8a).
-- `close()` clears every set.
+- **A register over a live sink** starts the scope over, since the new collection is
+  empty.
+- **A public channel survives a reset**, in whichever state it is. It keeps its rows and
+  its cursor, and the redial replays what it missed.
+- **A dial with `?since=`** gets every unsliced channel, after that one seq: the lowest
+  cursor any wanted channel holds, or none while one of them holds no cursor. An app's own
+  transport dials this way, and so does `partyTransport` when the subscribes are longer
+  than `MAX_SUBSCRIBES_LENGTH`. The replay has no `ref` and no marker, so no scope waits
+  for it (`stopAsking`).
+- **Without `sendFrame`**, TornDown keeps the scope and buffers in `pending`, because
+  nothing can ask later. A collection that registers again stays `loading` until a
+  reconnect reloads it (architecture §8a).
+- **A frame for a channel nobody declared** is dropped if the transport has `sendFrame`,
+  `isOpen` and `onOpen`, since a later register can ask for it. Otherwise it buffers.
+- `close()` clears everything.
 
 **Sliced channel.** `declareSliced` runs at wiring time, so the channel is Declared
 before any frame arrives.
@@ -195,8 +210,8 @@ stateDiagram-v2
     Live --> Declared: SyncClient reset, retires its slices
 ```
 
-A sliced channel never enters `torndown` or `pending`. While Declared, its frames are
-dropped. Its rows arrive only through slice subscriptions (machine 5).
+A sliced channel never enters `pending`. While Declared, its frames are dropped. Its rows
+arrive only through the slices its live queries want (machine 5).
 
 ### 4. Collection status
 
@@ -216,61 +231,90 @@ stateDiagram-v2
 - **`markReady`** fires from `applyBatch` on any frame with `ready`. A sliced
   collection is marked ready in `registerSliced`, before any slice loads; its loads
   settle through `loadSubset` instead.
-- **A restarted sync** is a second `register`: machine 3's TornDown → AwaitingSnapshot.
+- **A restarted sync** is a second `register`: machine 3's TornDown → Registered.
 - **`ready` never returns to `loading`.** This is why a reset replaces each collection
   instead of emptying it in place: the fresh collection gives the app a real loading
   state.
 - party-db never moves a collection to `error`.
 
-### 5. Slice subscription
+### 5. Scope
 
-`ChannelSlices` (`src/client/slices.ts`), one per registered sliced channel. Each
-subscription key (`subscriptionKey`: `*` for the whole channel, `=<id>` for a slice)
-has its own machine.
+A scope is what one subscribe covers: a whole channel, or one slice of it.
+`ChannelScopes` (`src/client/scopes.ts`), one per channel, holds them by
+`subscriptionKey`: `*` for the whole channel, `=<id>` for a slice. An unsliced channel has
+one scope, `*`. Every scope runs the same machine.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Absent
-    Absent --> Loading: acquire, sends subscribe
-    Loading --> Loaded: ready frame for this key
-    Loading --> Releasing: release, refs reach 0
-    Loaded --> Releasing: release, refs reach 0
-    Releasing --> Loading: acquire before the microtask, if it was loading
-    Releasing --> Loaded: acquire before the microtask, if it was loaded
-    Releasing --> Absent: microtask, sends unsubscribe
-    Loaded --> Loaded: socket open, resends subscribe from room high
-    Loading --> Loading: socket open, resends the same subscribe
+    Absent --> Waiting: wanted, and a socket is open, sends subscribe
+    Absent --> Offline: wanted, and no socket is open
+    Offline --> Waiting: socket dialed or opened, subscribes from the cursor
+    Waiting --> Current: ready frame with this ref
+    Waiting --> Offline: socket closed
+    Waiting --> Waiting: asked again, a new ref
+    Current --> Offline: socket closed
+    Current --> Absent: unwanted
+    Waiting --> Absent: unwanted
+    Offline --> Absent: unwanted
 ```
 
-| State | `entries` | `refs` | `loaded` | `since` |
-| --- | --- | --- | --- | --- |
-| Absent | no entry; maybe a cursor in `cursors` | – | – | – |
-| Loading | entry | ≥ 1 | false | the remembered cursor, or none |
-| Loaded | entry | ≥ 1 | true | none, until the next socket open |
-| Releasing | entry, microtask queued | 0 | either | unchanged |
+| State | `ask` | A live op for this scope | The scope's cursor |
+| --- | --- | --- | --- |
+| Waiting, no cursor | the `ref` it waits on | applies: the snapshot replaces it | none, until the snapshot |
+| Waiting, with a cursor | the `ref` it waits on | is left out: the reply carries it | rises with each frame of the reply |
+| Current | none | applies | rises with every frame, for any channel |
+| Offline | none, or a dead `ref` | cannot arrive | stays |
 
-- **Acquire from Absent** takes the remembered cursor out of `cursors` and sends it as
-  `since`, so the reply is a delta when the room still holds it.
-- **Loading → Loaded** resolves the waiters only after TanStack's commit receipt
-  resolves, which is when the rows are visible. A rejected receipt rejects them.
-- **Releasing → Absent** remembers a cursor: the room high-water mark if Loaded, or
-  the `since` it was still asking from if Loading. It resolves (not rejects) any
-  waiters, then sends the unsubscribe.
-- **The microtask** exists because TanStack reloads every subset after a truncate as an
-  unload/load pair. That pair must not cost a round trip.
-- **A whole-channel `reset` frame** (no `slice`) clears every remembered cursor: the
-  rows they pointed at are gone.
+Offline is not stored. No frame arrives between a close and the next open, and every open
+asks for every scope again, so nothing reads the difference.
 
-The whole `ChannelSlices` has two exits:
+- **The cursor is a lower bound.** Every op for the scope up to it has been applied, or
+  waits in `pending`. A scope has no cursor until its first snapshot.
+- **Why a scope with a cursor leaves live ops out** (`catchingUp`). A socket is in the room's audience before its
+  subscribe is answered. An op from the fan-out can therefore arrive ahead of older ones
+  the scope is missing. Counting it would lose those on the next drop, and applying it
+  would let the replay put the older row back. A scope with no cursor waits for a snapshot,
+  which has neither problem.
+- **Why Current rises with any channel's frame.** Frames arrive in seq order, so a frame
+  at seq 90 proves that nothing at or below 90 is still to come. Without this, a quiet
+  channel's cursor would age out of the `_oplog` and the channel would reload. A `reset`
+  frame raises only its own scope: a room that pushes every channel at connect sends one
+  per channel, all at one seq, and a drop can land between them.
+- **On the marker**, the cursor rises to the highest seq the client has applied, because
+  the reply was read after every frame before it was sent.
+- **A frame with another `ref`** answers an ask this scope has replaced, and is dropped
+  whole.
+- **A snapshot with no `ref`** is a room pushing at connect. It ends the wait, and the
+  later reply to the ask is then dropped.
+
+A slice scope is also counted, and its loads have waiters:
+
+- **Wanted** means `refs` ≥ 1: `loadSubset` adds one per live query, `unloadSubset` takes
+  it away. At 0 the scope goes one microtask later, unless a query wants it again. TanStack
+  reloads every subset after a truncate as an unload/load pair, and that pair must not
+  cost a round trip.
+- **On Absent**, its cursor moves to `released`, because its rows stay in the collection.
+  Wanting the slice again subscribes from there. Its waiters resolve, and the unsubscribe
+  goes up.
+- **Its first ready frame** resolves the waiters once TanStack's commit receipt resolves,
+  which is when the rows are visible. A rejected receipt rejects them.
+- **A whole-channel `reset` frame** clears `released`: the rows those cursors pointed at
+  are gone.
+- **Scopes can overlap**, when one query wants the whole channel and another a slice of
+  it. A live op applies if either scope is Current. An op in a delta is left out if the
+  other scope's cursor is already at or past its seq.
+
+The whole `ChannelScopes` of a sliced channel has two exits:
 
 - **`dispose()`**, on TanStack cleanup, resolves every waiter, sends an unsubscribe
-  per entry, and forgets every cursor.
+  per scope, and forgets every cursor.
 - **`dispose(error)`**, on a SyncClient reset or close, rejects every waiter with that
   error and sends nothing. The instance is then retired: every later `acquire` rejects
   with the same error, so a query still built on the old collection cannot subscribe
   on the next socket.
 
-### 6. Settlement waiter and the cursors
+### 6. Settlement waiter
 
 `SeqTracker` (`src/client/seq-tracker.ts`). One machine per `waitForSeq` call:
 
@@ -289,16 +333,14 @@ stateDiagram-v2
 The default timeout is 30 s; `Infinity` disables it. A close rejects with
 `ClosedError`; a reset rejects with `DroppedError`.
 
-The client keeps two cursors, and they advance on different events:
+**The marks are not the cursors.** A scope's cursor says what to ask for next. A channel's
+mark says which writes have reached the screen, and only a frame of that channel raises
+it. Both only move up, and neither moves while machine 2 is Gated.
 
-| Cursor | Advances on | Used for | Cleared by |
-| --- | --- | --- | --- |
-| `SyncClient.received` | every frame `route` accepts: applied, buffered, or dropped as unwanted | `?since` on every dial | a reset |
-| `SeqTracker` channel marks and room mark | every frame applied to a sink | settlement; the room mark is a released slice's cursor | a reset |
-
-Both only move up. `received` counts buffered frames because a reconnect from the
-applied mark alone would replay a buffered insert, and applying it twice throws a
-duplicate-key error. Neither cursor advances while machine 2 is Gated.
+`ChannelScopes` holds a mark back while a live op waits on a scope's reply (`withheld`).
+The op's row is not on screen yet, so settling its write would flicker. `owed` keeps the
+highest seq seen until every such scope is answered or gone. A reply nobody waits on now
+still raises the mark, for the write whose slice was let go.
 
 ### 7. A write, client side
 
@@ -428,8 +470,8 @@ stateDiagram-v2
 - **The viewer is fixed for the socket's life.** The only way to change it is to close
   the socket; `reconnectUser(uid)` does that with 4001, and the client starts over
   (machine 2).
-- **Connecting** runs `core.connect` in the queue (machine 11 picks delta or snapshot),
-  sends only unsliced channels, then records the socket in the slice index with no
+- **Connecting** runs `core.connect` in the queue. It answers the subscribes in the URL
+  (machine 11), or sends every unsliced channel when there are none, then records the socket in the slice index with no
   subscriptions.
 - **What survives Hibernated:** the tags (the viewer) and `conn.state` (the slice
   subscriptions). The in-memory slice index does not. The first lookup after the wake
@@ -437,7 +479,7 @@ stateDiagram-v2
 - **On Closed**, `onClose` calls `core.disconnect(id)`. A send that throws during a
   sliced fan-out removes the socket from the index too.
 
-### 11. Connect cursor and the `_oplog` window
+### 11. A cursor and the `_oplog` window
 
 The `_oplog` is durable state (CLAUDE.md, "Three kinds of contract"). Its rows form a
 window `[min, max]`. Each write transaction appends one row per batch, then compacts:
@@ -446,28 +488,26 @@ window `[min, max]`. Each write transaction appends one row per batch, then comp
 Postgres seqs have gaps (`BIGSERIAL` burns numbers on rollback), and nothing depends on
 contiguity.
 
-A connect classifies its cursor like this (`PartyDbCore.connect`, `cursorParam`,
-`replaySince`):
+Every subscribe is classified by its `since`, whether it came in the connect URL or up the
+socket (`PartyDbCore.answer`, `cursorParam`, `replaySince`):
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Parse: since query param
+    [*] --> Parse: since
     Parse --> Snapshot: missing, or not a non-negative integer
     Parse --> FloorCheck: integer cursor
     FloorCheck --> Snapshot: since plus 1 is below min
     FloorCheck --> Delta: otherwise
-    Snapshot --> [*]: reset and ready per channel
-    Delta --> [*]: oplog rows after since, possibly none
+    Snapshot --> [*]: reset and ready
+    Delta --> [*]: oplog rows after since, possibly none, then a ready marker
 ```
 
-A subscribe frame on a sliced channel runs the same classification for one channel
-(`answerSubscribe`). Its delta ends in a slice marker; its snapshot is one slice
-snapshot.
+The subscribes of one connect share their reads: one `replaySince` from the lowest cursor
+the window still covers, and one `snapshot()` when every unsliced channel needs its rows.
 
-A delta connect sends no `ready` marker. It doesn't need one: a client holds a cursor
-only after a cursorless connect, and that connect's first frames are a snapshot with
-`ready` for every unsliced channel. A reset clears the cursor, so the same holds after
-one.
+A connect with no readable `?subscribe=` classifies its one `?since=` the same way, for
+every unsliced channel at once. Its delta has no marker. It doesn't need one: that client
+holds a cursor only after every channel's snapshot, and a snapshot is marked `ready`.
 
 ### 12. Slice routes
 
@@ -596,7 +636,7 @@ stateDiagram-v2
 ## Edges the machines leave open
 
 These are the cases I found no transition for. Each states what the code does today.
-`test/state-machine-edges.test.ts` asserts the behavior we want for edges 1, 2, 4 and 5.
+`test/state-machine-edges.test.ts` asserts the behavior we want for edges 1, 4 and 5.
 Each of those tests is marked `it.fails`: it passes while the edge is open, and fails the
 suite once the edge is closed. Edge 3 is pinned as passing in
 `test/party-transport.test.ts`. The fixes are tracked in the v0.3 milestone.
@@ -604,16 +644,13 @@ suite once the edge is closed. Edge 3 is pinned as passing in
 1. **A cursor ahead of the room's head** (#83). If the room's `_oplog` restarts below a
    client's cursor (the DO's storage was wiped, or a D1 or Postgres database was
    restored), `replaySince` serves that cursor as an empty delta. Neither floor check
-   compares `since` with `max`. The client keeps its old rows. Its `received` and its
-   tracker marks never move down, so later seqs below the old cursor settle writes
-   at once, and the next reconnect sends the old cursor again.
-2. **A stale reconnect on a tail collection** (#79). A `snapshot: false` collection gets an
-   empty `reset` frame on a stale-cursor reconnect. A public one is in `tailChannels`,
-   so `SyncClient.apply` turns that frame into a non-reset and the collection keeps
-   its rows, including rows the gap deleted. A non-public one truncates and loses the
-   rows it tailed. The `tailChannels` rule was written for the reset case; it also
-   runs on every stale reconnect. Neither outcome is a full picture, and the two
-   kinds fail in opposite directions.
+   compares `since` with `max`. The client keeps its old rows. Its cursors and its tracker
+   marks never move down, so later seqs below the old cursor settle writes at once, and the
+   next reconnect sends the old cursors again. A reset is no way out for a public
+   collection, which keeps its cursor; closing the client and building a new one is.
+2. **Closed (#79).** A `snapshot: false` collection kept rows its gap had deleted, and
+   missed rows written while a reset redialed. It now asks from its own cursor like every
+   scope, and empties when the room no longer holds that cursor.
 3. **AuthClosed has an exit** (#85). The README says a 1008 socket "is down for good".
    `reset()` calls `transport.reconnect()`, and PartySocket's `reconnect` redials
    after a 1008. This is the re-auth path, but the README doesn't document it as one. It
