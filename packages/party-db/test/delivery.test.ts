@@ -6,8 +6,9 @@
 // is a named, repeatable case. The last block runs random schedules from fixed seeds;
 // a failure prints its seed and its steps.
 
-import { describe, it, expect, vi } from 'vitest'
-import { Room, type Channel } from './helpers/room.ts'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { createPartyDb, partyTransport } from '../src/client/party-db.ts'
+import { collections, FakePartySocket, flush, Room, type Channel } from './helpers/room.ts'
 import { Client } from './helpers/room-client.ts'
 
 vi.mock('partysocket', async () => ({ default: (await import('./helpers/room.ts')).FakePartySocket }))
@@ -18,12 +19,12 @@ async function settled(...clients: Client[]) {
 }
 
 // a room with one row per channel, and one client that has loaded it all
-async function loaded(opts: Parameters<typeof Room.open>[0] = {}) {
+async function loaded(opts: Parameters<typeof Room.open>[0] = {}, kind: ConstructorParameters<typeof Client>[2] = {}) {
   const room = await Room.open(opts)
   await room.write('notes', 'insert', { id: 'n0' })
   await room.write('mine', 'insert', { id: 'm0', owner: 'ann' })
   await room.write('comments', 'insert', { id: 'c0', thread_id: 'A' })
-  const ann = new Client(room, 'ann').openAll()
+  const ann = new Client(room, 'ann', kind).openAll()
   ann.watch('A')
   await settled(ann)
   return { room, ann }
@@ -39,7 +40,7 @@ describe('a first connect', () => {
     expect([ann.ids('notes'), ann.ids('mine'), ann.ids('feed'), ann.ids('comments')]).toEqual([['n0'], ['m0'], ['f1'], ['c0']])
   })
 
-  it.fails('that drops partway through its load still loads every channel', async () => {
+  it('that drops partway through its load still loads every channel', async () => {
     const room = await Room.open()
     await room.write('notes', 'insert', { id: 'n0' })
     await room.write('mine', 'insert', { id: 'm0', owner: 'ann' })
@@ -102,7 +103,7 @@ describe('a reconnect', () => {
     await settled(ann)
   })
 
-  it.fails('keeps no gap when a write reaches the new socket before the replay, and the socket then drops', async () => {
+  it('keeps no gap when a write reaches the new socket before the replay, and the socket then drops', async () => {
     const { room, ann } = await loaded()
     await ann.socket.drop()
     await room.write('notes', 'insert', { id: 'missed' })
@@ -114,7 +115,7 @@ describe('a reconnect', () => {
     await settled(ann)
   })
 
-  it.fails('applies a write that overtook the replay once, and in order', async () => {
+  it('applies a write that overtook the replay once, and in order', async () => {
     const { room, ann } = await loaded()
     await ann.socket.drop()
     await room.write('notes', 'update', { id: 'n0' })
@@ -125,7 +126,7 @@ describe('a reconnect', () => {
     await settled(ann)
   })
 
-  it.fails('that drops partway through a reload still reloads the channels it did not reach', async () => {
+  it('that drops partway through a reload still reloads the channels it did not reach', async () => {
     const { room, ann } = await loaded({ retention: 2 })
     await ann.socket.drop()
     await room.write('notes', 'insert', { id: 'n1' })
@@ -195,7 +196,7 @@ describe('a slice', () => {
     await settled(ann)
   })
 
-  it.fails('keeps no gap when the socket drops after the connect and before its replay', async () => {
+  it('keeps no gap when the socket drops after the connect and before its replay', async () => {
     const { room, ann } = await loaded()
     await ann.socket.drop()
     await room.write('comments', 'insert', { id: 'missed', thread_id: 'A' })
@@ -204,6 +205,17 @@ describe('a slice', () => {
     await ann.socket.deliver() // everything but the slice, whose subscribe is still going up
     await ann.socket.drop()
     await settled(ann)
+  })
+
+  it('reloading over a row the client is deleting does not bring the row back', async () => {
+    const { room, ann } = await loaded({ retention: 2 })
+    await ann.socket.drop()
+    const write = ann.write('comments', 'delete', { id: 'c0', thread_id: 'A' })
+    await flush() // committed, and waiting for the stream
+    for (let i = 1; i <= 4; i++) await room.write('notes', 'insert', { id: `n${i}` })
+    await settled(ann)
+    expect(write.outcome).toBe('resolved')
+    expect(ann.ids('comments')).toEqual([])
   })
 
   it('opened again after its last query left holds what it missed', async () => {
@@ -282,7 +294,7 @@ describe('a reset', () => {
     await settled(ann)
   })
 
-  it.fails('leaves no gap in a public snapshot: false collection', async () => {
+  it('leaves no gap in a public snapshot: false collection', async () => {
     const { room, ann } = await loaded()
     await room.write('feed', 'insert', { id: 'f1' })
     await ann.quiet()
@@ -293,12 +305,15 @@ describe('a reset', () => {
   })
 })
 
-describe('a transport with only `subscribe` and `send`', () => {
+describe.each([
+  ['with only `subscribe` and `send`', { bare: true }],
+  ['that dials with `since` alone', { older: true }],
+])('a transport of an app’s own, %s', (_, kind) => {
   const openBare = async (opts: { retention?: number } = {}) => {
     const room = await Room.open(opts)
     await room.write('notes', 'insert', { id: 'n0' })
     await room.write('mine', 'insert', { id: 'm0', owner: 'ann' })
-    return { room, ann: new Client(room, 'ann', { bare: true }).openAll() }
+    return { room, ann: new Client(room, 'ann', kind).openAll() }
   }
 
   it('loads, tails, settles and replays', async () => {
@@ -322,7 +337,7 @@ describe('a transport with only `subscribe` and `send`', () => {
     await settled(ann)
   })
 
-  it.fails('loads every channel after a drop partway through a load or a reload', async () => {
+  it('loads every channel after a drop partway through a load or a reload', async () => {
     const { room, ann } = await openBare({ retention: 2 })
     await ann.socket.dial()
     await ann.socket.deliver(1)
@@ -337,7 +352,107 @@ describe('a transport with only `subscribe` and `send`', () => {
   })
 })
 
+describe('a transport that dials with `since` alone', () => {
+  it('gets one snapshot of each collection, and its slices', async () => {
+    const room = await Room.open()
+    await room.write('comments', 'insert', { id: 'c0', thread_id: 'A' })
+    const ann = new Client(room, 'ann', { older: true }).openAll()
+    ann.watch('A')
+    const frames: string[] = []
+    ann.socket.addEventListener('message', (e) => frames.push(JSON.parse(e.data).channel))
+    await settled(ann)
+    expect(frames.sort()).toEqual(['comments', 'feed', 'mine', 'notes'])
+    await ann.socket.drop()
+    await room.write('comments', 'insert', { id: 'c1', thread_id: 'A' })
+    await settled(ann)
+  })
+
+  it('loads a collection that started over between the dial and the open', async () => {
+    const { room, ann } = await loaded({}, { older: true })
+    await ann.socket.drop()
+    await ann.socket.accept()
+    await ann.reopen('notes')
+    await ann.socket.serve()
+    await room.write('notes', 'insert', { id: 'n1' })
+    await settled(ann)
+    expect(ann.ids('notes')).toEqual(['n0', 'n1'])
+  })
+
+  it('needs no message forwarding from its host to load and replay', async () => {
+    const room = await Room.open({ routed: false, forwards: false })
+    await room.write('notes', 'insert', { id: 'n0' })
+    const ann = new Client(room, 'ann', { older: true }).openAll()
+    await settled(ann)
+    await ann.socket.drop()
+    await room.write('notes', 'insert', { id: 'n1' })
+    await settled(ann)
+    await room.write('notes', 'insert', { id: 'n2' })
+    await settled(ann)
+  })
+})
+
+describe('two clients on one transport', () => {
+  it('both load and catch up, a collection they share included', async () => {
+    const room = await Room.open()
+    await room.write('notes', 'insert', { id: 'n0' })
+    const transport = partyTransport({ host: room.host, room: 'r', token: 'ann' })
+    const socket = FakePartySocket.last
+    const [one, two] = [createPartyDb(transport, [collections[0], collections[2]]), createPartyDb(transport, [collections[0], collections[1]])]
+    const dbs = [one.db.notes, one.db.feed, two.db.notes, two.db.mine]
+    const ready = Promise.all(dbs.map((c) => c.preload()))
+    await socket.dial()
+    await socket.deliver()
+    await ready
+    await socket.drop()
+    await room.write('notes', 'insert', { id: 'n1' })
+    await room.write('mine', 'insert', { id: 'm1', owner: 'ann' })
+    await socket.dial()
+    await socket.deliver()
+    expect(dbs.map((c) => [...c.keys()])).toEqual([['n0', 'n1'], [], ['n0', 'n1'], ['m1']])
+  })
+
+  it('both load when the second is created while the socket is opening', async () => {
+    const room = await Room.open()
+    await room.write('notes', 'insert', { id: 'n0' })
+    const transport = partyTransport({ host: room.host, room: 'r', token: 'ann' })
+    const socket = FakePartySocket.last
+    createPartyDb(transport, [collections[2]])
+    await socket.accept()
+    const { db } = createPartyDb(transport, [collections[0]])
+    const ready = db.notes.preload()
+    await socket.serve()
+    await socket.pump()
+    await socket.deliver()
+    await ready
+    expect([...db.notes.keys()]).toEqual(['n0'])
+  })
+})
+
+describe('an insert over a row the client holds', () => {
+  it('replaces it, as the room did', async () => {
+    const { room, ann } = await loaded()
+    await room.write('notes', 'insert', { id: 'n0', owner: 'zed' })
+    await settled(ann)
+    await room.write('notes', 'insert', { id: 'n0' })
+    await settled(ann)
+    expect(ann.party.db.notes.get('n0')).not.toHaveProperty('owner')
+  })
+})
+
 describe('a composed host', () => {
+  it('that never passes the core its messages keeps a restarted collection live', async () => {
+    const room = await Room.open({ routed: false, forwards: false })
+    const ann = new Client(room, 'ann').openAll()
+    await settled(ann)
+    await ann.reopen('notes')
+    const write = ann.write('notes', 'insert', { id: 'own' })
+    await flush()
+    await room.write('notes', 'insert', { id: 'n1' })
+    await ann.quiet()
+    expect(ann.ids('notes')).toEqual(['n1', 'own'])
+    expect(write.outcome).toBe('resolved')
+  })
+
   it('that hands the core no connections serves every read shape', async () => {
     const { room, ann } = await loaded({ routed: false, retention: 4 })
     const bob = new Client(room, 'bob').openAll()
@@ -403,6 +518,8 @@ async function runSchedule(seed: number, routed: boolean) {
     steps.push(`${writer?.uid ?? 'host'} ${type}s ${channel}/${id}`)
     if (!writer) return room.write(channel, type, { id, ...(channel === 'comments' && type === 'update' ? { thread_id } : extra) })
     writer.write(channel, type, { id, ...extra })
+    // the POST commits before the next step, so revs rise in commit order
+    await flush()
   }
 
   try {
@@ -413,7 +530,7 @@ async function runSchedule(seed: number, routed: boolean) {
       if (roll < 5) await write()
       else if (roll < 8) await write(client)
       else if (roll < 11) {
-        if (!socket.down.length) continue
+        if (!socket.isOpen || !socket.down.length) continue
         const n = 1 + pick(socket.down.length)
         steps.push(`${uid} takes ${n} of ${socket.down.length} frames`)
         await socket.deliver(n)
@@ -459,13 +576,18 @@ async function runSchedule(seed: number, routed: boolean) {
 }
 
 const SEEDS = Array.from({ length: Number(process.env.DELIVERY_SEEDS ?? 40) }, (_, i) => i + 1)
+const SCHEDULES_TIMEOUT = 1_000 * SEEDS.length
 
 describe('random schedules', () => {
-  it.fails('keep every invariant', async () => {
-    for (const seed of SEEDS) await runSchedule(seed, true)
-  })
+  // TanStack reports every live query a reset leaves on a replaced collection
+  beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}))
+  afterEach(() => void vi.restoreAllMocks())
 
-  it.fails('keep every invariant on a composed host that hands the core no connections', async () => {
+  it('keep every invariant', async () => {
+    for (const seed of SEEDS) await runSchedule(seed, true)
+  }, SCHEDULES_TIMEOUT)
+
+  it('keep every invariant on a composed host that hands the core no connections', async () => {
     for (const seed of SEEDS) await runSchedule(seed, false)
-  })
+  }, SCHEDULES_TIMEOUT)
 })

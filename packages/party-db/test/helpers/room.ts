@@ -27,8 +27,10 @@ const comments = definePartyCollection({
   key: 'id',
   schema: z.object({ id: z.string(), rev: z.number(), thread_id: z.string() }),
   sliceBy: 'thread_id',
+  // so a reset replaces it, with its open slices; `notes` and `feed` stay
+  access: 'authed',
 })
-export const collections = [notes, mine, feed, comments]
+export const collections = [notes, mine, feed, comments] as const
 
 export type Channel = 'notes' | 'mine' | 'feed' | 'comments'
 export const UNSLICED = ['notes', 'mine', 'feed'] as const
@@ -61,11 +63,12 @@ export class Room {
     db.exec(`CREATE TABLE comments (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, thread_id TEXT NOT NULL)`)
     room.db = db
     room.core = new PartyDbCore({
-      collections,
-      adapter: new SqliteAdapter(engine, collections, { oplogRetention: opts.retention ?? 0 }),
+      collections: [...collections],
+      adapter: new SqliteAdapter(engine, [...collections], { oplogRetention: opts.retention ?? 0 }),
       broadcast: (message, audience) => {
+        // every client here is signed in
         for (const s of room.sockets) {
-          if (audience === 'all' || (typeof audience === 'object' && 'uid' in audience && audience.uid === s.viewer.uid)) s.send(message)
+          if (audience === 'all' || audience === 'authed' || (typeof audience === 'object' && 'uid' in audience && audience.uid === s.viewer.uid)) s.send(message)
         }
       },
       auth: () => (req) => ({ claims: { sub: req.headers.get('authorization')?.slice(7) ?? new URL(req.url).searchParams.get('token') } }),
@@ -169,6 +172,7 @@ export class FakePartySocket {
 
   // Deliver the next `n` frames to the client.
   async deliver(n = this.down.length): Promise<void> {
+    if (!this.isOpen) throw new Error('a socket delivers nothing before it opens')
     for (const data of this.down.splice(0, n)) this.emit('message', { data })
     await flush()
   }

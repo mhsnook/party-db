@@ -51,6 +51,15 @@ const seqBatch = (channel: string, seq: number, value: unknown): SequencedBatch 
   ops: [{ type: 'insert', value: value as Record<string, unknown> }],
 })
 
+const snapshotOf = (channel: string, seq: number, extra: Partial<SequencedBatch> = {}): SequencedBatch => ({
+  channel,
+  seq,
+  ops: [],
+  ready: true,
+  reset: true,
+  ...extra,
+})
+
 // The transport reads the client's cursor on every (re)connect as `?since`.
 function cursorTransport() {
   let onBatch: (b: SequencedBatch) => void = () => {}
@@ -66,12 +75,16 @@ function cursorTransport() {
 }
 
 describe('SyncClient cursor', () => {
-  it('counts every frame it handled: applied, buffered before a register, or dropped as unwanted', () => {
+  it('starts at a snapshot, then counts every frame: applied, buffered before a register, or dropped as unwanted', () => {
     const t = cursorTransport()
     const client = new SyncClient(t.transport)
     client.declareSliced('comments')
     expect(t.since()).toBeUndefined()
-    t.push(seqBatch('todos', 3, { id: 'a' })) // buffered: nothing registered yet
+    t.push(seqBatch('todos', 1, { id: 'y' }))
+    t.push(seqBatch('todos', 2, { id: 'z' })) // proves nothing about what came before it
+    expect(t.since()).toBeUndefined()
+    t.push(snapshotOf('todos', 2)) // buffered: nothing registered yet
+    t.push(seqBatch('todos', 3, { id: 'a' }))
     expect(t.since()).toBe(3)
     t.push(seqBatch('comments', 5, { id: 'c', thread_id: 'A' })) // a sliced channel with no subscription
     expect(t.since()).toBe(5)
@@ -84,7 +97,7 @@ describe('SyncClient cursor', () => {
     const t = cursorTransport()
     const client = new SyncClient(t.transport)
     client.register('todos', recorder().sink)
-    t.push(seqBatch('todos', 7, { id: 'a' }))
+    t.push(snapshotOf('todos', 7))
     t.push(seqBatch('todos', 3, { id: 'b' }))
     t.push({ type: 'cf_agent_stream', seq: 99 })
     expect(t.since()).toBe(7)
@@ -94,11 +107,24 @@ describe('SyncClient cursor', () => {
     const t = cursorTransport()
     const client = new SyncClient(t.transport)
     client.register('todos', recorder().sink)
-    t.push(seqBatch('todos', 7, { id: 'a' }))
+    t.push(snapshotOf('todos', 7))
     t.close(1006)
     expect(t.since()).toBe(7)
     t.close(4001)
     expect(t.since()).toBeUndefined()
+  })
+
+  it('is as old as its oldest channel, and undefined while one has no snapshot', () => {
+    const t = cursorTransport()
+    const client = new SyncClient(t.transport)
+    client.declare('todos')
+    client.declare('lists')
+    t.push(snapshotOf('todos', 4))
+    expect(t.since()).toBeUndefined()
+    t.push(snapshotOf('lists', 9))
+    expect(t.since()).toBe(4)
+    t.push(seqBatch('lists', 10, { id: 'l' })) // sent after both snapshots, so it dates both
+    expect(t.since()).toBe(10)
   })
 })
 
@@ -135,6 +161,17 @@ describe('SyncClient pending buffer', () => {
     const { sink, ops } = recorder()
     client.register('todos', sink)
     expect(ops).toEqual([{ id: 'a' }, { id: 'b' }])
+  })
+
+  it('drops what it buffered when a snapshot replaces it', () => {
+    const t = fakeTransport()
+    const client = new SyncClient(t.transport)
+    t.push(seqBatch('todos', 1, { id: 'a' }))
+    t.push(snapshotOf('todos', 2, { ops: [{ type: 'insert', value: { id: 'b' } }] }))
+    t.push(seqBatch('todos', 3, { id: 'c' }))
+    const { sink, ops } = recorder()
+    client.register('todos', sink)
+    expect(ops).toEqual([{ id: 'b' }, { id: 'c' }])
   })
 
   it('drains the pending buffer so a re-register does not replay it', () => {
@@ -328,7 +365,7 @@ describe('SyncClient re-register asks for a snapshot', () => {
     client.register('todos', recorder().sink)
 
     expect(t.sendFrame).toHaveBeenCalledTimes(1)
-    expect(t.sendFrame).toHaveBeenCalledWith({ subscribe: 'todos' })
+    expect(t.sendFrame).toHaveBeenCalledWith({ subscribe: 'todos', ref: expect.any(Number) })
   })
 
   it('replays the reset snapshot into the fresh sink, truncate and ready included', () => {
@@ -383,7 +420,10 @@ describe('SyncClient re-register asks for a snapshot', () => {
     cleanup() // idempotent: a second call is not a second teardown
     client.register('todos', recorder().sink)()
     client.register('todos', recorder().sink)
-    expect(t.sendFrame.mock.calls).toEqual([[{ subscribe: 'todos' }], [{ subscribe: 'todos' }]])
+    expect(t.sendFrame.mock.calls).toEqual([
+      [{ subscribe: 'todos', ref: expect.any(Number) }],
+      [{ subscribe: 'todos', ref: expect.any(Number) }],
+    ])
   })
 
   it("keeps the old behavior for a transport that can't request one", () => {
@@ -403,9 +443,13 @@ describe('SyncClient re-register asks for a snapshot', () => {
     const t = fakeTransport()
     const client = new SyncClient(t.transport)
     const staleCleanup = client.register('todos', recorder().sink)
+    t.push(snapshotOf('todos', 1))
     const live = recorder()
     client.register('todos', live.sink) // TanStack re-synced before the old cleanup ran
     staleCleanup()
+    // the live one starts empty, so it asks from nothing
+    expect(t.sendFrame.mock.calls).toEqual([[{ subscribe: 'todos', ref: expect.any(Number) }]])
+    t.push(snapshotOf('todos', 1, { ref: t.sendFrame.mock.calls[0]![0].ref }))
 
     t.push(seqBatch('todos', 1, { id: 'a' }))
     expect(live.ops).toEqual([{ id: 'a' }])
@@ -433,12 +477,12 @@ describe('SyncClient sliced registration', () => {
     expect(t.sendFrame).not.toHaveBeenCalled()
 
     t.open()
-    expect(t.sendFrame.mock.calls).toEqual([[{ subscribe: 'comments', slice: 'A' }]])
+    expect(t.sendFrame.mock.calls).toEqual([[{ subscribe: 'comments', slice: 'A', ref: expect.any(Number) }]])
     t.push({ channel: 'comments', seq: 5, ops: [], ready: true, reset: true, slice: 'A' })
 
     t.drop()
     t.open()
-    expect(t.sendFrame.mock.calls.at(-1)).toEqual([{ subscribe: 'comments', slice: 'A', since: 5 }])
+    expect(t.sendFrame.mock.calls.at(-1)).toEqual([{ subscribe: 'comments', slice: 'A', since: 5, ref: expect.any(Number) }])
   })
 
   it('drops rows for slices it did not subscribe to', () => {
@@ -448,6 +492,7 @@ describe('SyncClient sliced registration', () => {
     const { sink, ops } = recorder()
     const { loadSubset } = client.registerSliced('comments', sink, { column: 'thread_id', rows: () => [] })
     void loadSubset({ where: { type: 'func', name: 'eq', args: [{ type: 'ref', path: ['thread_id'] }, { type: 'val', value: 'A' }] } as any })
+    t.push(snapshotOf('comments', 5, { slice: 'A' }))
     t.push({
       channel: 'comments',
       seq: 6,
@@ -484,27 +529,137 @@ describe('SyncClient re-register while the socket is down', () => {
     const t = fakeTransport()
     let open = false
     const openers = new Set<() => void>()
+    let resume: Parameters<Transport['subscribe']>[1]
     const transport: Transport = {
       ...t.transport,
+      subscribe: (cb, opts) => ((resume = opts), t.transport.subscribe(cb, opts)),
       isOpen: () => open,
       onOpen: (l) => (openers.add(l), () => openers.delete(l)),
     }
-    return { ...t, transport, open: () => ((open = true), openers.forEach((l) => l())), drop: () => void (open = false) }
+    return { ...t, transport, open: () => ((open = true), openers.forEach((l) => l())), drop: () => void (open = false), since: () => resume!.since!(), subscribes: () => resume!.subscribes!() }
   }
 
-  it('asks again on every open until the snapshot arrives', () => {
+  it('asks for a channel that started over after the dial read its cursor', () => {
+    const t = openTransport()
+    const client = new SyncClient(t.transport)
+    const cleanup = client.register('todos', recorder().sink)
+    client.register('lists', recorder().sink)
+    expect(t.since()).toBeUndefined()
+    t.open()
+    t.push(snapshotOf('todos', 3))
+    t.push(snapshotOf('lists', 3))
+    t.drop()
+
+    expect(t.since()).toBe(3)
+    cleanup()
+    client.register('todos', recorder().sink) // re-registered while reconnecting
+    expect(t.sendFrame).not.toHaveBeenCalled()
+    t.open()
+    expect(t.sendFrame.mock.calls).toEqual([[{ subscribe: 'todos', ref: expect.any(Number) }]])
+  })
+
+  it('asks again on the open on a transport with no isOpen, whose first ask was lost', () => {
+    const t = openTransport()
+    const { isOpen, ...transport } = t.transport
+    const client = new SyncClient(transport)
+    const cleanup = client.register('todos', recorder().sink)
+    client.register('lists', recorder().sink)
+    t.push(snapshotOf('todos', 3))
+    t.push(snapshotOf('lists', 3))
+    expect(t.since()).toBe(3)
+    cleanup()
+    client.register('todos', recorder().sink) // sent to a socket that is down
+    t.open()
+    expect(t.sendFrame).toHaveBeenCalledTimes(2)
+  })
+
+  it('dials with since when the subscribes are too long for the URL', () => {
+    const t = openTransport()
+    const client = new SyncClient(t.transport)
+    const names = Array.from({ length: 60 }, (_, i) => `collection_${i}`)
+    for (const name of names) client.register(name, recorder().sink)
+    expect(t.subscribes()).toBeUndefined()
+    expect(t.since()).toBeUndefined()
+    t.open()
+    for (const name of names) t.push(snapshotOf(name, 4))
+    t.drop()
+    expect(t.subscribes()).toBeUndefined()
+    expect(t.since()).toBe(4)
+    t.open()
+    expect(t.sendFrame).not.toHaveBeenCalled()
+  })
+
+  it('takes the replay of a since dial after a dial with subscribes was cut short', async () => {
+    const t = openTransport()
+    const client = new SyncClient(t.transport)
+    const { sink, ops } = recorder()
+    client.register('todos', sink)
+    t.subscribes()
+    t.open()
+    t.push(snapshotOf('todos', 4))
+    t.drop()
+    t.subscribes()
+    t.open()
+    t.push(seqBatch('todos', 6, { id: 'b' })) // overtook a reply that never came
+    const settled = vi.fn()
+    void client.waitForSeq('todos', 6).then(settled)
+    t.drop()
+    expect(t.since()).toBe(4)
+    t.open()
+    t.push(seqBatch('todos', 5, { id: 'a' }))
+    await Promise.resolve()
+    expect(settled).not.toHaveBeenCalled()
+    t.push(seqBatch('todos', 6, { id: 'b' }))
+    await vi.waitFor(() => expect(settled).toHaveBeenCalled())
+    expect(ops).toEqual([{ id: 'a' }, { id: 'b' }])
+  })
+
+  it('asks on the open when the dial read nothing from this client', () => {
+    const t = openTransport()
+    const client = new SyncClient(t.transport) // created while the socket was dialing
+    client.register('todos', recorder().sink)
+    t.open()
+    expect(t.sendFrame.mock.calls).toEqual([[{ subscribe: 'todos', ref: expect.any(Number) }]])
+  })
+
+  it('never gives two clients the same ref, since they may share a transport', () => {
+    const asks = [1, 2].map(() => {
+      const t = openTransport()
+      new SyncClient(t.transport).declare('todos')
+      return t.subscribes()![0]!.ref
+    })
+    expect(asks[0]).not.toBe(asks[1])
+  })
+
+  it('leaves the reload to a dial that carries no cursor', () => {
     const t = openTransport()
     const client = new SyncClient(t.transport)
     client.register('todos', recorder().sink)()
-    client.register('todos', recorder().sink) // re-registered while reconnecting
-    expect(t.sendFrame).not.toHaveBeenCalled()
-
+    client.register('todos', recorder().sink)
+    expect(t.since()).toBeUndefined()
     t.open()
-    expect(t.sendFrame.mock.calls).toEqual([[{ subscribe: 'todos' }]])
-    t.push({ channel: 'todos', seq: 3, ops: [], ready: true, reset: true })
+    expect(t.sendFrame).not.toHaveBeenCalled()
+  })
+
+  it('carries a subscribe per channel in a dial that asks for them, and sends none on the open', () => {
+    const t = openTransport()
+    const client = new SyncClient(t.transport)
+    client.register('todos', recorder().sink)
+    client.register('lists', recorder().sink)
+    const ref = expect.any(Number)
+    const [todos, lists] = t.subscribes()!
+    expect([todos, lists]).toEqual([
+      { subscribe: 'todos', ref },
+      { subscribe: 'lists', ref },
+    ])
+    t.open()
+    expect(t.sendFrame).not.toHaveBeenCalled()
+    t.push(snapshotOf('todos', 3, { ref: todos.ref }))
 
     t.drop()
-    t.open()
-    expect(t.sendFrame).toHaveBeenCalledTimes(1) // answered, so not asked again
+    expect(t.subscribes()).toEqual([
+      { subscribe: 'todos', since: 3, ref },
+      { subscribe: 'lists', ref },
+    ])
   })
 })

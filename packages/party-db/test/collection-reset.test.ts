@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { createCollection } from '@tanstack/db'
-import { applyBatch, type ChannelSink, type SliceApply } from '../src/client/apply.ts'
+import { applyBatch, type ChannelSink, type SliceRows } from '../src/client/apply.ts'
 import type { SequencedBatch, WriteEvent } from '../src/protocol.ts'
 
 // Grounds the reset/truncate contract against a REAL TanStack DB collection, not a
@@ -40,15 +40,24 @@ describe('a reset snapshot replaces collection state (real TanStack collection)'
     await ready
     expect(new Set(collection.state.keys())).toEqual(new Set(['a', 'b']))
 
-    // a re-snapshot after 'a' was deleted server-side, 'b' edited, and 'c' added.
-    // 'b' is present in BOTH snapshots with a NEW value — re-applying it only lands
-    // because the truncate cleared 'b' first; a plain append would collide on the
-    // held key (TanStack's DuplicateKeySyncError). So this asserts the truncate is
-    // load-bearing, not just that the rows arrive.
+    // a re-snapshot after 'a' was deleted server-side, 'b' edited, and 'c' added:
+    // only the truncate can take 'a' away.
     applyBatch(sink, snapshot(9, [ins('b', 'bbb-v2'), ins('c', 'ccc')]))
     expect(new Set(collection.state.keys())).toEqual(new Set(['b', 'c'])) // 'a' gone, no throw
     expect(collection.get('b')).toMatchObject({ id: 'b', text: 'bbb-v2' }) // replaced, not stale
     expect(collection.get('c')).toMatchObject({ id: 'c', text: 'ccc' })
+  })
+})
+
+describe('a batch that arrives twice (real TanStack collection)', () => {
+  it('lands on the same rows, with no duplicate-key throw', async () => {
+    const { collection, sink, ready } = realCollection()
+    applyBatch(sink, snapshot(1, [ins('a', 'aaa')]))
+    await ready
+    const again: SequencedBatch = { channel: 'todos', seq: 2, ops: [ins('b', 'bbb'), ins('a', 'aaa-v2'), { type: 'delete', value: { id: 'c' } }] }
+    applyBatch(sink, again)
+    applyBatch(sink, again)
+    expect([...collection.values()].map((t) => `${t.id}:${t.text}`).sort()).toEqual(['a:aaa-v2', 'b:bbb'])
   })
 })
 
@@ -63,7 +72,7 @@ describe('a slice reset replaces only that slice (real TanStack collection)', ()
       sync: { sync: (params) => void (sink = params as unknown as ChannelSink) },
     })
     const ready = collection.preload()
-    const slicing: SliceApply = { column: 'thread_id', rows: () => collection.entries(), accepts: () => true }
+    const slicing: SliceRows = { column: 'thread_id', rows: () => collection.entries() }
 
     applyBatch(sink!, { channel: 'comments', seq: 1, ops: [c('a1', 'A'), c('a2', 'A'), c('b1', 'B')], ready: true, reset: true }, slicing)
     await ready

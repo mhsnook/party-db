@@ -3,23 +3,33 @@
 // await a specific seq's arrival (the settlement signal).
 
 import type { SyncConfigRes } from '@tanstack/db'
-import { applyBatch, type ChannelSink, type SliceApply } from './apply.ts'
-import { ChannelSlices, sliceTargets } from './slices.ts'
+import { applyBatch, type ChannelSink, type SliceRows } from './apply.ts'
+import { ChannelScopes, type ScopeLink } from './scopes.ts'
+import { sliceTargets } from './slices.ts'
 import { SeqTracker, compareCursor, type CursorCompare } from './seq-tracker.ts'
 import { PendingWrites } from './pending-writes.ts'
 import { ClosedError, DroppedError, type AuthError } from './errors.ts'
 import { CLOSE_IDENTITY_CHANGED, isSequencedBatch } from '../protocol.ts'
-import type { Cursor, SequencedBatch, UpFrame, WriteAck, WriteBatch } from '../protocol.ts'
+import type { Cursor, SequencedBatch, SubscribeFrame, UpFrame, WriteAck, WriteBatch } from '../protocol.ts'
 
 // A transport is just "a stream coming down" + "a way to push writes up".
 // Today there is one impl (the DO/party transport); it stays an interface so the
 // SyncClient never knows which target it's talking to.
 export type Transport = {
-  // `since` reads the client's cursor: the room seq every frame up to has been
-  // handled. Read it on every (re)connect and send it as `?since`, so the room
-  // replays only the gap; undefined means ask for a snapshot. A transport that
-  // ignores it still works, at the cost of a full reload on every reconnect.
-  subscribe: (onBatch: (batch: SequencedBatch) => void, opts?: { since?: () => Cursor | undefined }) => () => void
+  // `since` reads the client's cursor: every collection holds everything up to it.
+  // Read it on every (re)connect and send it as `?since`, so the room replays only
+  // the gap; undefined means ask for a snapshot. A transport that ignores it still
+  // works, at the cost of a full reload on every reconnect.
+  //
+  // `subscribes` is there only when the client can also subscribe by frame
+  // (`sendFrame`, `isOpen` and `onOpen` below). Read it once per dial and send the
+  // result as `?subscribe=<JSON>` instead of `?since`: the room then answers each
+  // collection from that collection's own cursor. When it returns undefined, read
+  // `since`. A transport that ignores `subscribes` works as `since` describes.
+  subscribe: (
+    onBatch: (batch: SequencedBatch) => void,
+    opts?: { since?: () => Cursor | undefined; subscribes?: () => SubscribeFrame[] | undefined },
+  ) => () => void
   send: (batches: WriteBatch[]) => Promise<WriteAck>
   isConnecting?: () => boolean
   // we don't auto-reconnect when the down-stream is closed for auth (1008); this
@@ -33,16 +43,14 @@ export type Transport = {
   // (docs/architecture.md §8a, §18). The replies are ordinary batches on the
   // down-stream, so there is nothing to await here.
   //
-  // The SyncClient sends `{ subscribe: channel }` when a collection registers a
-  // SECOND time — TanStack DB dropped the first sink and its rows on GC, so
-  // nothing but a fresh snapshot fills it (#47) — and a subscribe per slice for a
-  // `sliceBy` collection.
+  // The SyncClient sends a subscribe for each collection it loads: one that starts
+  // while the socket is open, one TanStack DB dropped on GC and started again (#47),
+  // and each slice of a `sliceBy` collection.
   //
-  // Implement it if you write your own transport. Without it a re-registered
-  // collection still takes whatever streams in next, but nothing marks it READY
-  // again — only a `ready` batch does that, and a delta isn't one — so it sits in
-  // `loading` and `preload()` never resolves. A `sliceBy` collection refuses to
-  // start without it.
+  // Implement it if you write your own transport, with `isOpen` and `onOpen`. Without
+  // it a re-registered collection still takes whatever streams in next, but it stays in
+  // `loading`, and `preload()` never resolves, until a reconnect reloads it. A `sliceBy`
+  // collection refuses to start without it.
   sendFrame?: (frame: UpFrame) => void
   // whether `sendFrame` would reach the room right now. The SyncClient sends a
   // subscribe only while this is true, and sends every live one again on
@@ -73,30 +81,34 @@ export type SyncClientOptions = {
 
 const DEFAULT_SETTLE_TIMEOUT_MS = 30_000
 
+// The room keeps each socket's URL in its 16 KiB hibernation slot, beside the slices the
+// socket watches (`MAX_SLOT_BYTES`). This holds about 25 collections.
+const MAX_SUBSCRIBES_LENGTH = 2_048
+
+// Counted for the page, not per client: two clients on one transport see each other's
+// replies.
+let refs = 0
+
 export class SyncClient {
   private sinks = new Map<string, ChannelSink>()
-  // the `sliceBy` collections' subscriptions, by channel; set while registered.
-  private slices = new Map<string, ChannelSlices>()
+  // each channel's subscriptions and cursors. An unsliced channel is here from the time
+  // it is declared, a `sliceBy` one while its collection is registered.
+  private scopes = new Map<string, ChannelScopes>()
   // every channel declared `sliceBy`, registered or not. A batch for one with no
   // subscription is unwanted, and must not wait in `pending` for a register.
   private slicedChannels = new Set<string>()
   private pending = new Map<string, SequencedBatch[]>() // batches before register
-  // channels that were registered and then torn down. A sink that comes back for
-  // one of these is a fresh, EMPTY collection (TanStack GC dropped the rows), so
-  // its register asks the server for a new snapshot — see `register`.
-  private torndown = new Set<string>()
-  // re-registered channels still waiting for their snapshot. A request made while
-  // the socket is down goes nowhere, so each open asks again until it arrives.
-  private awaitingSnapshot = new Set<string>()
   // settlement (the per-channel high-water mark + waiters + timeout) lives in a
   // pure SeqTracker, so it's testable without a transport and the timeout has a home.
   private tracker: SeqTracker
-  // the room seq every frame up to has been handled: applied, buffered in
-  // `pending`, or dropped as unwanted. Not the tracker's mark, which counts only
-  // applied frames: a reconnect from that would replay a buffered insert, and
-  // applying it twice throws a duplicate-key error.
-  private received?: Cursor
-  private compare: CursorCompare
+  private link: Omit<ScopeLink, 'settled'>
+  // whether the client can ask for a channel itself: the transport carries a subscribe,
+  // and tells when a new socket needs one
+  private asks: boolean
+  // what the dial now in progress carries for this client: a subscribe per unsliced
+  // channel, one cursor for them all, or neither, which gets them all whole. Undefined when
+  // the dial read nothing from this client.
+  private dialed?: 'subscribes' | 'since' | 'whole'
   private posts = new PendingWrites()
   // bumped by every reset: a write whose POST was in flight across one belongs
   // to a collection that is gone
@@ -107,7 +119,7 @@ export class SyncClient {
   private resetListeners = new Set<(reason: ResetReason) => void>()
   private restarting = false
   private publicChannels = new Set<string>()
-  private tailChannels = new Set<string>()
+  private compare: CursorCompare
   private settleTimeoutMs: number
   private unsubscribe?: () => void
   private offOpen?: () => void
@@ -121,8 +133,18 @@ export class SyncClient {
     this.transport = transport
     this.compare = opts.compareCursor ?? compareCursor
     this.tracker = new SeqTracker(this.compare)
+    this.link = {
+      send: (frame) => this.sendFrame(frame),
+      nextRef: () => ++refs,
+      compare: this.compare,
+      latest: () => this.tracker.roomHigh(),
+    }
+    this.asks = !!(transport.sendFrame && transport.isOpen && transport.onOpen)
     this.settleTimeoutMs = opts.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS
-    this.unsubscribe = transport.subscribe((batch) => this.route(batch), { since: () => this.received })
+    this.unsubscribe = transport.subscribe((batch) => this.route(batch), {
+      since: () => this.dialSince(),
+      ...(this.asks ? { subscribes: () => this.dialSubscribes() } : {}),
+    })
     this.offClose = transport.onClose?.((code) => {
       if (code !== CLOSE_IDENTITY_CHANGED) return
       try {
@@ -136,83 +158,134 @@ export class SyncClient {
       }
     })
     this.offOpen = transport.onOpen?.(() => {
+      const { dialed } = this
+      this.dialed = undefined
       this.waitingForOpen = false
-      for (const channel of this.awaitingSnapshot) this.sendFrame({ subscribe: channel })
-      for (const slices of this.slices.values()) slices.resubscribe()
+      for (const scopes of this.scopes.values()) {
+        const { slicing, whole } = scopes
+        // An unsliced channel asks only if the dial left it out: a collection that
+        // started over since then, whose cursor went with its rows, or one the dial
+        // never knew of.
+        const leftOut = dialed === 'subscribes' ? whole?.ask === undefined : dialed !== 'whole' && whole?.cursor === undefined
+        if (slicing || leftOut) scopes.subscribe()
+      }
     })
   }
 
-  private sendFrame(frame: UpFrame) {
-    if (this.waitingForOpen) return
-    if (this.transport?.isOpen?.() ?? true) this.transport?.sendFrame?.(frame)
+  // The subscribes for the socket being dialed, one per unsliced channel, or undefined
+  // when they are too long for its URL. Slices go up by frame once it opens.
+  private dialSubscribes(): SubscribeFrame[] | undefined {
+    const frames = this.unsliced().flatMap((scopes) => scopes.dial())
+    if (encodeURIComponent(JSON.stringify(frames)).length > MAX_SUBSCRIBES_LENGTH) return undefined
+    this.dialed = 'subscribes'
+    return frames
+  }
+
+  // The seq a replay of every channel must start after, or undefined when some channel
+  // needs a snapshot.
+  private dialSince(): Cursor | undefined {
+    let lowest: Cursor | undefined
+    let whole = false
+    for (const scopes of this.unsliced()) {
+      scopes.stopAsking()
+      if (!scopes.whole) continue
+      const { cursor } = scopes.whole
+      if (cursor === undefined) whole = true
+      else if (lowest === undefined || this.compare(cursor, lowest) < 0) lowest = cursor
+    }
+    if (whole) lowest = undefined
+    this.dialed = lowest === undefined ? 'whole' : 'since'
+    return lowest
+  }
+
+  private unsliced(): ChannelScopes[] {
+    return [...this.scopes.values()].filter((scopes) => !scopes.slicing)
+  }
+
+  // Whether the frame went up. False while there is no socket to carry it.
+  private sendFrame(frame: UpFrame): boolean {
+    if (this.waitingForOpen || !this.transport?.sendFrame || !(this.transport.isOpen?.() ?? true)) return false
+    this.transport.sendFrame(frame)
+    return true
   }
 
   private route(batch: SequencedBatch) {
     // a transport we don't own can hand us a frame with no channel: it would
     // buffer under `undefined` forever, so drop it.
     if (!isSequencedBatch(batch) || this.waitingForOpen) return
-    if (this.received === undefined || this.compare(batch.seq, this.received) > 0) this.received = batch.seq
-    const sink = this.sinks.get(batch.channel)
-    // a sliced channel with no collection has no subscriptions to fill
-    if (!sink && this.slicedChannels.has(batch.channel)) return
-    if (!sink) {
-      // a channel we tore down refills from the snapshot its next register asks
-      // for, and that snapshot supersedes anything we could hold here — so don't
-      // hold it. A transport that can't ask still needs the buffer: it is the
-      // only refill that channel will get.
-      if (this.torndown.has(batch.channel) && this.transport?.sendFrame) return
-      const buffered = this.pending.get(batch.channel) ?? []
-      buffered.push(batch)
-      this.pending.set(batch.channel, buffered)
-      return
+    // Not on a reset: a room that pushes every channel at connect sends one per
+    // channel, all at the same seq, and the ones after this may never arrive.
+    if (!batch.reset) for (const scopes of this.scopes.values()) scopes.advance(batch.seq)
+    let scopes = this.scopes.get(batch.channel)
+    if (!scopes) {
+      // Nobody declared this channel. One that registers later asks for its rows, unless
+      // the transport can't ask: then this frame may be the only fill it gets.
+      if (this.asks || this.slicedChannels.has(batch.channel)) return
+      scopes = this.declare(batch.channel)
     }
-    this.apply(sink, batch)
+    const taken = scopes.take(batch)
+    if (!taken) return
+    const sink = this.sinks.get(batch.channel)
+    if (sink) return this.apply(sink, scopes, taken)
+    const waiting = batch.reset ? [] : (this.pending.get(batch.channel) ?? [])
+    waiting.push(taken)
+    this.pending.set(batch.channel, waiting)
   }
 
-  private apply(sink: ChannelSink, batch: SequencedBatch) {
-    const slices = this.slices.get(batch.channel)
-    if (batch.reset && batch.ready) this.awaitingSnapshot.delete(batch.channel)
-    // the room answers a cursorless connect for a `snapshot: false` channel with an
-    // empty `reset`, meaning "live from now". On a collection a reset kept, that
-    // must not clear the rows it already tailed.
-    if (batch.reset && !batch.ops.length && this.tailChannels.has(batch.channel)) batch = { ...batch, reset: false }
-    const receipt = applyBatch(sink, batch, slices)
-    slices?.applied(batch, receipt)
-    this.tracker.observe(batch.channel, batch.seq)
+  private apply(sink: ChannelSink, scopes: ChannelScopes, batch: SequencedBatch) {
+    scopes.applied(batch, applyBatch(sink, batch, scopes.slicing))
+  }
+
+  // Load an unsliced channel, before its collection registers: its frames wait in
+  // `pending`, so a collection that starts syncing later shows its rows at once.
+  declare(channel: string): ChannelScopes {
+    const scopes = new ChannelScopes(channel, this.linkFor(channel))
+    this.scopes.set(channel, scopes)
+    this.load(scopes)
+    return scopes
+  }
+
+  private linkFor(channel: string): ScopeLink {
+    return { ...this.link, settled: (seq) => this.tracker.observe(channel, seq) }
+  }
+
+  // Want the channel from nothing, and ask for it now if a socket can carry that.
+  private load(scopes: ChannelScopes, ask = this.asks) {
+    scopes.want()
+    if (ask) scopes.subscribe()
   }
 
   // a collection's sync() hands us its callbacks under a channel name. The
   // returned cleanup is what TanStack DB calls when it garbage-collects the
   // collection; registering again after that is a new, empty sink.
   register(channel: string, sink: ChannelSink) {
+    const scopes = this.scopes.get(channel) ?? this.declare(channel)
+    // The channel was registered before, and this collection starts empty: whatever the
+    // old one had loaded went with it. Its snapshot is also what marks this one ready.
+    if (!scopes.whole || (this.sinks.has(channel) && scopes.whole.cursor !== undefined)) this.load(scopes, true)
     this.sinks.set(channel, sink)
-    // a second register for this channel starts from nothing: the collection was
-    // truncated with its old sink. Ask for a fresh snapshot; it arrives as a `reset`
-    // batch and truncate-applies through the normal route, which is also what fires
-    // `markReady` again. `route` buffered nothing for us in the meantime, so there
-    // is nothing here that the snapshot would overwrite.
-    if (this.torndown.delete(channel)) {
-      this.awaitingSnapshot.add(channel)
-      this.sendFrame({ subscribe: channel })
-    }
-    for (const batch of this.pending.get(channel) ?? []) this.apply(sink, batch)
+    for (const batch of this.pending.get(channel) ?? []) this.apply(sink, scopes, batch)
     this.pending.delete(channel)
     return () => {
       // a cleanup that fires after this channel re-registered belongs to the OLD
       // sink: it must not unregister the live one.
       if (this.sinks.get(channel) !== sink) return
       this.sinks.delete(channel)
-      this.awaitingSnapshot.delete(channel)
-      this.torndown.add(channel)
+      this.unload(scopes)
     }
+  }
+
+  // The channel's rows are gone, and nothing wants them until its next register. A
+  // transport that can't ask then keeps the channel wanted, so a reconnect reloads it.
+  private unload(scopes: ChannelScopes) {
+    if (this.transport?.sendFrame) scopes.forget()
+    else scopes.want()
   }
 
   // A channel whose rows are the same for every identity: a reset keeps its
   // collection (`readsPublic`).
-  // `tail` is for a `snapshot: false` collection, which has only ever tailed.
-  declarePublic(channel: string, tail = false) {
+  declarePublic(channel: string) {
     this.publicChannels.add(channel)
-    if (tail) this.tailChannels.add(channel)
   }
 
   // Call before the collection's first sync, so the room's over-delivery for it is
@@ -227,24 +300,24 @@ export class SyncClient {
   registerSliced(
     channel: string,
     sink: ChannelSink,
-    opts: { column: string; rows: SliceApply['rows'] },
+    opts: SliceRows,
   ): Required<Pick<SyncConfigRes, 'cleanup' | 'loadSubset' | 'unloadSubset'>> {
     if (!this.transport?.sendFrame) {
       throw new Error(`collection "${channel}" sets sliceBy, which needs a transport with sendFrame to subscribe to slices`)
     }
     this.slicedChannels.add(channel)
-    const slices = new ChannelSlices(channel, opts.column, opts.rows, (frame) => this.sendFrame(frame), () => this.tracker.roomHigh())
+    const scopes = new ChannelScopes(channel, this.linkFor(channel), opts)
     this.sinks.set(channel, sink)
-    this.slices.set(channel, slices)
+    this.scopes.set(channel, scopes)
     sink.markReady()
     return {
-      loadSubset: (options) => slices.acquire(sliceTargets(options.where, opts.column)),
-      unloadSubset: (options) => slices.release(sliceTargets(options.where, opts.column)),
+      loadSubset: (options) => scopes.acquire(sliceTargets(options.where, opts.column)),
+      unloadSubset: (options) => scopes.release(sliceTargets(options.where, opts.column)),
       cleanup: () => {
         if (this.sinks.get(channel) !== sink) return
         this.sinks.delete(channel)
-        this.slices.delete(channel)
-        slices.dispose()
+        this.scopes.delete(channel)
+        scopes.dispose()
       },
     }
   }
@@ -289,8 +362,8 @@ export class SyncClient {
     return this.tracker.waitFor(channel, seq, this.settleTimeoutMs)
   }
 
-  // Start over under the identity the transport dials as next: hang up, replace
-  // every collection with a fresh one (`onReset`), and redial with no cursor.
+  // Start over under the identity the transport dials as next: hang up, replace every
+  // collection that identity decides with a fresh one (`onReset`), and redial.
   reset() {
     const transport = this.transport
     if (!transport) throw new ClosedError()
@@ -312,8 +385,8 @@ export class SyncClient {
     return () => this.resetListeners.delete(listener)
   }
 
-  // Everything held belongs to an identity that is gone, so forget it all and let
-  // fresh collections register: each asks for its snapshot on the next socket.
+  // What an identity decides belongs to one that is gone, so forget it and let fresh
+  // collections register: each asks for its snapshot on the next socket.
   private restart(reason: ResetReason) {
     this.restarting = true
     try {
@@ -325,33 +398,36 @@ export class SyncClient {
 
   private drop(reason: ResetReason) {
     this.generation++
-    this.received = undefined
     // a transport that reports no opens could never lift the gate
     this.waitingForOpen = this.transport?.onOpen !== undefined
     this.tracker.reset(new DroppedError())
-    this.pending.clear()
     // a query still built on an old collection shows it empty, never stale
     const failures: unknown[] = []
-    for (const [channel, sink] of this.sinks) {
-      // everyone reads the same rows of a public channel, so it stays: the redial
-      // carries no cursor, and its `reset` snapshot replaces the rows in place
+    for (const [channel, scopes] of this.scopes) {
+      // everyone reads the same rows of a public channel, so it keeps them, and the
+      // cursors that say how far they go
       if (this.publicChannels.has(channel)) continue
+      this.pending.delete(channel)
+      const sink = this.sinks.get(channel)
+      if (!sink) {
+        if (scopes.whole) scopes.want()
+        continue
+      }
       try {
         sink.begin()
-        const slices = this.slices.get(channel)
         // not truncate: on an on-demand collection TanStack holds a truncate's
         // deletes back until its subsets reload, and a retired one never reloads
-        if (slices) for (const [key] of [...slices.rows()]) sink.write({ type: 'delete', key })
+        if (scopes.slicing) for (const [key] of [...scopes.slicing.rows()]) sink.write({ type: 'delete', key })
         else sink.truncate()
         sink.commit()
       } catch (error) {
         failures.push(error)
       }
-      if (!this.slicedChannels.has(channel)) this.torndown.add(channel)
-      this.slices.get(channel)?.dispose(new DroppedError())
-      this.slices.delete(channel)
       this.sinks.delete(channel)
-      this.awaitingSnapshot.delete(channel)
+      if (scopes.slicing) {
+        this.scopes.delete(channel)
+        scopes.dispose(new DroppedError())
+      } else this.unload(scopes)
     }
     for (const listener of this.resetListeners) {
       try {
@@ -373,12 +449,10 @@ export class SyncClient {
     this.offClose?.()
     this.offClose = undefined
     this.tracker.rejectAll(new ClosedError())
-    for (const slices of this.slices.values()) slices.dispose(new ClosedError())
-    this.slices.clear()
+    for (const scopes of this.scopes.values()) scopes.dispose(new ClosedError())
+    this.scopes.clear()
     this.sinks.clear()
     this.pending.clear()
-    this.torndown.clear()
-    this.awaitingSnapshot.clear()
     this.resetListeners.clear()
     this.transport.close?.()
     this.transport = undefined

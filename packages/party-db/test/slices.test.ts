@@ -1,8 +1,8 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { createCollection, createLiveQueryCollection, eq, type LoadSubsetOptions } from '@tanstack/db'
 import { SyncClient } from '../src/client/sync-client.ts'
 import type { SequencedBatch } from '../src/protocol.ts'
-import { ChannelSlices, sliceTargets } from '../src/client/slices.ts'
+import { sliceTargets } from '../src/client/slices.ts'
 import type { UpFrame } from '../src/protocol.ts'
 
 // The IR a live query hands `loadSubset`, as plain data in the shape TanStack
@@ -49,116 +49,6 @@ describe('sliceTargets reads the sliceBy equality out of a where', () => {
   })
 })
 
-describe('ChannelSlices', () => {
-  function slices() {
-    const frames: UpFrame[] = []
-    let seq: number | undefined
-    const s = new ChannelSlices('comments', 'thread_id', () => [], (f) => void frames.push(f), () => seq)
-    return { s, frames, setSeq: (n: number) => void (seq = n) }
-  }
-  const flush = () => new Promise<void>((r) => queueMicrotask(r))
-
-  it('subscribes once per slice, however many queries want it', () => {
-    const { s, frames } = slices()
-    s.acquire(['A'])
-    s.acquire(['A', 'B'])
-    expect(frames).toEqual([
-      { subscribe: 'comments', slice: 'A' },
-      { subscribe: 'comments', slice: 'B' },
-    ])
-  })
-
-  it('resolves a load once its ready reply has applied', async () => {
-    const { s } = slices()
-    const loaded = s.acquire(['A'])
-    const done = vi.fn()
-    ;(loaded as Promise<void>).then(done)
-    s.applied({ channel: 'comments', seq: 3, ops: [], ready: true, reset: true, slice: 'B' }, true)
-    await flush()
-    expect(done).not.toHaveBeenCalled()
-    s.applied({ channel: 'comments', seq: 3, ops: [], ready: true, reset: true, slice: 'A' }, true)
-    await loaded
-    expect(s.acquire(['A'])).toBe(true)
-  })
-
-  it('unsubscribes when the last query lets go, and resubscribes from that seq', async () => {
-    const { s, frames, setSeq } = slices()
-    s.acquire(['A'])
-    s.applied({ channel: 'comments', seq: 3, ops: [], ready: true, slice: 'A' }, true)
-    s.acquire(['A'])
-    s.release(['A'])
-    await flush()
-    expect(frames.at(-1)).toEqual({ subscribe: 'comments', slice: 'A' }) // still held once
-    setSeq(9)
-    s.release(['A'])
-    await flush()
-    expect(frames.at(-1)).toEqual({ unsubscribe: 'comments', slice: 'A' })
-    expect(s.accepts({ thread_id: 'A' })).toBe(false)
-    s.acquire(['A'])
-    expect(frames.at(-1)).toEqual({ subscribe: 'comments', slice: 'A', since: 9 })
-  })
-
-  it('costs no round trip when a release and an acquire land in the same turn', async () => {
-    const { s, frames } = slices()
-    s.acquire(['A'])
-    s.applied({ channel: 'comments', seq: 3, ops: [], ready: true, slice: 'A' }, true)
-    s.release(['A'])
-    s.acquire(['A']) // TanStack's reload of a subset after a truncate
-    await flush()
-    expect(frames).toEqual([{ subscribe: 'comments', slice: 'A' }])
-  })
-
-  it('keeps the cursor of a slice released before its reply arrived', async () => {
-    const { s, frames, setSeq } = slices()
-    s.acquire(['A'])
-    s.applied({ channel: 'comments', seq: 3, ops: [], ready: true, slice: 'A' }, true)
-    setSeq(9)
-    s.release(['A'])
-    await flush()
-    s.acquire(['A']) // asks from 9
-    s.release(['A']) // and leaves before the reply
-    await flush()
-    s.acquire(['A'])
-    expect(frames.at(-1)).toEqual({ subscribe: 'comments', slice: 'A', since: 9 })
-  })
-
-  it('forgets released cursors when the whole channel resets', async () => {
-    const { s, frames, setSeq } = slices()
-    s.acquire(['A'])
-    s.applied({ channel: 'comments', seq: 3, ops: [], ready: true, slice: 'A' }, true)
-    setSeq(5)
-    s.release(['A'])
-    await flush()
-    s.applied({ channel: 'comments', seq: 8, ops: [], reset: true }, true)
-    s.acquire(['A'])
-    expect(frames.at(-1)).toEqual({ subscribe: 'comments', slice: 'A' })
-  })
-
-  it('asks again for every live subscription on a new socket', () => {
-    const { s, frames, setSeq } = slices()
-    s.acquire(['A'])
-    s.applied({ channel: 'comments', seq: 3, ops: [], ready: true, slice: 'A' }, true)
-    s.acquire([null])
-    setSeq(12)
-    frames.length = 0
-    s.resubscribe()
-    expect(frames).toEqual([
-      { subscribe: 'comments', slice: 'A', since: 12 },
-      { subscribe: 'comments' },
-    ])
-  })
-
-  it('accepts a row of a subscribed slice, or any row while the whole channel is held', () => {
-    const { s } = slices()
-    s.acquire([7])
-    expect(s.accepts({ thread_id: 7 })).toBe(true)
-    expect(s.accepts({ thread_id: '7' })).toBe(true)
-    expect(s.accepts({ thread_id: 8 })).toBe(false)
-    s.acquire([null])
-    expect(s.accepts({ thread_id: 8 })).toBe(true)
-  })
-})
-
 // TanStack reloads every loaded subset after a truncate by unloading and loading
 // it again. `release` waits a microtask so that pair costs no frames; this pins
 // that TanStack's reload lands inside that microtask.
@@ -175,16 +65,16 @@ describe('a whole-channel reset on a real sliced collection', () => {
       id: 'comments-reset',
       getKey: (r) => r.id,
       syncMode: 'on-demand',
-      sync: { sync: (params) => client.registerSliced('comments', params as never, { column: 'thread_id', rows: () => params.collection.entries() }) },
+      sync: { sync: (params) => client.registerSliced('comments', params as never, { column: 'thread_id', rows: () => [] }) },
     })
     const threadA = createLiveQueryCollection((q) => q.from({ c: comments }).where(({ c }) => eq(c.thread_id, 'A')))
     const loaded = threadA.preload()
     onBatch({ channel: 'comments', seq: 1, ops: [{ type: 'insert', value: { id: 'a1', thread_id: 'A' } }], ready: true, reset: true, slice: 'A' })
     await loaded
-    expect(frames).toEqual([{ subscribe: 'comments', slice: 'A' }])
+    expect(frames).toEqual([{ subscribe: 'comments', slice: 'A', ref: 1 }])
 
     onBatch({ channel: 'comments', seq: 2, ops: [], ready: true, reset: true })
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(frames).toEqual([{ subscribe: 'comments', slice: 'A' }])
+    expect(frames).toEqual([{ subscribe: 'comments', slice: 'A', ref: 1 }])
   })
 })

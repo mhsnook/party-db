@@ -26,25 +26,28 @@ export class Client {
   private snapshotAt = new Map<string, number>()
   private loads: { done: boolean }[] = []
 
-  // `bare` is an app's own transport with only the two required methods.
+  // An app's own transport: `bare` has only the two required methods, and `older` has
+  // every method but predates `subscribes`, so it dials with `since`.
   constructor(
     readonly room: Room,
     readonly uid: string,
-    opts: { bare?: boolean } = {},
+    opts: { bare?: boolean; older?: boolean } = {},
   ) {
     const full = partyTransport({ host: room.host, room: 'r', token: uid })
     this.socket = FakePartySocket.last
-    const transport: Transport = opts.bare ? { subscribe: (cb, o) => full.subscribe(cb, o), send: (b) => full.send(b) } : full
+    const transport: Transport = opts.bare
+      ? { subscribe: (cb, o) => full.subscribe(cb, o), send: (b) => full.send(b) }
+      : opts.older
+        ? { ...full, subscribe: (cb, o) => full.subscribe(cb, { since: o?.since }) }
+        : full
     this.socket.addEventListener('message', (e) => this.inspect(JSON.parse(e.data)))
     this.party = createPartyDb(transport, collections, { settleTimeoutMs: Infinity })
     this.spyOnSinks()
     this.party.onReset(() => {
-      for (const write of this.writes) write.excused = true
-      this.applied.clear()
+      // the app's part: queries go onto the collections the reset replaced
       const threads = [...this.threads.keys()]
       this.threads.clear()
-      this.loads.length = 0
-      for (const channel of UNSLICED) if (this.keepers.has(channel)) this.open(channel)
+      if (this.keepers.has('mine')) this.open('mine')
       for (const thread of threads) this.watch(thread)
     })
   }
