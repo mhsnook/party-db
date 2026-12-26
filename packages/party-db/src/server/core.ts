@@ -1,5 +1,5 @@
 // The core functionality of a party-db room: the adapter seam, the write queue,
-// `connect` (the `?since` replay), `handleWrite` (the POST path), and `commit`.
+// `connect` (a client's first load, or its catch-up), `handleWrite` (the POST path), and `commit`.
 //
 // `PartyDbServer` is a thin subclass over this core, and the common case. The
 // core exists for the host that cannot subclass — one that already extends
@@ -16,6 +16,7 @@ import {
   parseFrame,
   PROTO_PARAM,
   PROTO_VALUE,
+  SUBSCRIBE_PARAM,
   idOf,
   subscriptionKey,
   type SequencedBatch,
@@ -287,11 +288,11 @@ export class PartyDbCore {
     }
   }
 
-  // Serve one party-db client's connect: a reconnecting client passes
-  // ?since=<lastSeq> and gets only what it missed; a fresh client gets a full
-  // snapshot. We fall back to a snapshot when `since` is absent, not a valid
-  // cursor, or older than the oplog still retains (replaySince → null) — never
-  // a gappy delta (docs/architecture.md §8).
+  // Serve one party-db client's connect. Our own client carries a subscribe frame per
+  // unsliced collection in the URL (`SUBSCRIBE_PARAM`), and each is answered here as if
+  // it had come up the socket. A connect without them gets every unsliced collection:
+  // the delta after `?since=<lastSeq>`, or a snapshot when `since` is absent, not a
+  // valid cursor, or older than the oplog still retains (docs/architecture.md §8).
   //
   // Runs through the same queue as writes so the snapshot read and its send are
   // atomic w.r.t. writes — otherwise a concurrent commit could broadcast a newer
@@ -308,11 +309,16 @@ export class PartyDbCore {
   connect(target: Target, url: string | URL, viewer: Viewer = ANONYMOUS): Promise<void> {
     const { send, viewer: who, conn } = targetOf(target, viewer)
     return this.serialize(async () => {
-      const parsed = url instanceof URL ? url : new URL(url)
-      const cursor = cursorParam(parsed.searchParams.get('since'))
-      const delta = cursor === null ? null : await this.adapter.replaySince(cursor)
-      const batches = delta ?? (await this.adapter.snapshot())
-      this.sendVisible(send, batches.filter((b) => !this.sliceBy.has(b.channel)), who)
+      const params = (url instanceof URL ? url : new URL(url)).searchParams
+      const subscribes = subscribesParam(params.get(SUBSCRIBE_PARAM))
+      if (subscribes) {
+        await this.answer(send, subscribes.filter((f) => this.channels.has(f.subscribe) && !this.sliceBy.has(f.subscribe)), who)
+      } else {
+        const cursor = cursorParam(params.get('since'))
+        const delta = cursor === null ? null : await this.adapter.replaySince(cursor)
+        const batches = delta ?? (await this.adapter.snapshot())
+        this.sendVisible(send, batches.filter((b) => !this.sliceBy.has(b.channel)), who)
+      }
       if (conn) this.sliceRoutes()?.reset(conn)
     })
   }
@@ -320,11 +326,9 @@ export class PartyDbCore {
   // Serve one frame a client sent UP the socket: a subscribe or an unsubscribe
   // (docs/architecture.md §8a, §18).
   //
-  // A subscribe to a channel without `sliceBy` is the re-register request: the
-  // client's collection was dropped and refilled empty, so we answer with a
-  // `reset` snapshot of that channel. A subscribe to a sliced channel answers with
-  // the slice's delta after `since`, or its snapshot, then starts routing that
-  // slice's writes to this socket.
+  // A subscribe is answered with the delta after its `since`, or a snapshot. On a
+  // sliced channel the core then starts routing that slice's writes to this socket. An
+  // unsliced channel needs no routing: every socket that may read it is in its audience.
   //
   // Everything else is dropped: a frame that isn't ours (a composed host shares
   // the socket, §15) and a channel this room doesn't serve, mirroring the client's
@@ -347,36 +351,57 @@ export class PartyDbCore {
     const channel = frame.subscribe
     if (!this.channels.has(channel)) return Promise.resolve()
     return this.serialize(async () => {
-      if (!this.sliceBy.has(channel)) {
-        // an adapter that ignores the argument hands back every channel; send only
-        // the one that was asked for, as this socket's user may read it.
-        const batches = await this.adapter.snapshot(channel)
-        return this.sendVisible(send, batches.filter((b) => b.channel === channel), who)
-      }
-      await this.answerSubscribe(send, frame, who)
-      if (conn) this.sliceRoutes()?.subscribe(conn, channel, frame.slice ?? null)
+      await this.answer(send, [frame], who)
+      if (conn && this.sliceBy.has(channel)) this.sliceRoutes()?.subscribe(conn, channel, frame.slice ?? null)
     })
   }
 
-  // The reply to a subscribe on a sliced channel: the delta after `since` when the
+  // The replies to some subscribes: for each, the delta after its `since` when the
   // `_oplog` still holds it, else a snapshot. Either way it ends in a batch marked
-  // `ready` (and `slice`), which is what settles the client's load.
-  private async answerSubscribe(send: (message: string) => void, frame: SubscribeFrame, viewer: Viewer): Promise<void> {
-    const channel = frame.subscribe
-    const slice = frame.slice
-    const column = this.sliceBy.get(channel)!
-    const id = slice === undefined ? null : idOf(slice)
-    // The adapter may hand back more than it was asked for (persistence.ts), so
-    // every batch is narrowed to the channel and slice here, and marked with it.
-    const reply = (batches: SequencedBatch[]): SequencedBatch[] =>
-      batches
-        .filter((b) => b.channel === channel)
-        .map((b) => (slice === undefined ? b : { ...b, slice, ops: b.ops.filter((op) => id !== null && idOf(op.value[column]) === id) }))
-    const cursor = frame.since === undefined ? null : cursorParam(String(frame.since))
-    const delta = cursor === null ? null : await this.adapter.replaySince(cursor, channel)
-    if (delta === null) return this.sendVisible(send, reply(await this.adapter.snapshot(channel, slice)), viewer)
-    const marker: SequencedBatch = { channel, seq: delta.at(-1)?.seq ?? cursor!, ops: [], ready: true }
-    this.sendVisible(send, [...reply(delta).filter((b) => b.ops.length), ...reply([marker])], viewer)
+  // `ready`, which tells the client it is caught up even when it missed nothing.
+  //
+  // `frames` is one subscribe, or several for unsliced channels. Several share their reads:
+  // on D1 and Postgres each is a round trip that the whole room waits on.
+  private async answer(send: (message: string) => void, frames: SubscribeFrame[], viewer: Viewer): Promise<void> {
+    const only = frames.length === 1 ? frames[0]!.subscribe : undefined
+    const wants = frames.map((frame) => ({ frame, since: frame.since === undefined ? null : cursorParam(String(frame.since)) }))
+    let delta: SequencedBatch[] | null = null
+    let from = 0
+    for (const since of [...new Set(wants.flatMap((w) => w.since ?? []))].sort((a, b) => a - b)) {
+      from = since
+      delta = await this.adapter.replaySince(since, only)
+      if (delta) break
+    }
+    const snapshots: SubscribeFrame[] = []
+    for (const { frame, since } of wants) {
+      if (!delta || since === null || since < from) {
+        snapshots.push(frame)
+        continue
+      }
+      const missed = this.replyTo(frame, delta).filter((b) => Number(b.seq) > since && b.ops.length)
+      const marker: SequencedBatch = { channel: frame.subscribe, seq: delta.at(-1)?.seq ?? since, ops: [], ready: true }
+      this.sendVisible(send, [...missed, ...this.replyTo(frame, [marker])], viewer)
+    }
+    // reading every table once beats a read per table only when every table is wanted
+    const wanted = new Set(snapshots.map((frame) => frame.subscribe))
+    const whole = wanted.size > 1 && wanted.size === this.channels.size - this.sliceBy.size ? await this.adapter.snapshot() : null
+    const read = new Map<string, SequencedBatch[]>()
+    for (const frame of snapshots) {
+      const batches = whole ?? read.get(frame.subscribe) ?? (await this.adapter.snapshot(frame.subscribe, frame.slice))
+      read.set(frame.subscribe, batches)
+      this.sendVisible(send, this.replyTo(frame, batches), viewer)
+    }
+  }
+
+  // The part of `batches` that answers one subscribe, marked with its slice and `ref`.
+  // The adapter may hand back more than it was asked for (persistence.ts), so every
+  // batch is narrowed to the channel and slice here.
+  private replyTo({ subscribe, slice, ref }: SubscribeFrame, batches: SequencedBatch[]): SequencedBatch[] {
+    const own = batches.filter((b) => b.channel === subscribe)
+    const column = this.sliceBy.get(subscribe)
+    if (slice === undefined || column === undefined) return own.map((b) => ({ ...b, ref }))
+    const id = idOf(slice)
+    return own.map((b) => ({ ...b, ref, slice, ops: b.ops.filter((op) => id !== null && idOf(op.value[column]) === id) }))
   }
 
   // Serve one POST /write. The WHOLE body commits in one transaction, so a
@@ -658,6 +683,17 @@ export class PartyDbCore {
 function targetOf(target: Target, viewer: Viewer): { send: (message: string) => void; viewer: Viewer; conn?: PartyDbConnection } {
   if (typeof target === 'function') return { send: target, viewer }
   return { send: (message) => target.send(message), viewer: target.viewer, conn: target }
+}
+
+// The subscribe frames a connect carries, or null when it carries none we can read.
+function subscribesParam(raw: string | null): SubscribeFrame[] | null {
+  if (raw === null) return null
+  try {
+    const frames: unknown = JSON.parse(raw)
+    return Array.isArray(frames) ? frames.filter(isUpFrame).filter((frame) => 'subscribe' in frame) : null
+  } catch {
+    return null
+  }
 }
 
 // Parse the `?since` query param into a usable cursor. null → snapshot: missing,

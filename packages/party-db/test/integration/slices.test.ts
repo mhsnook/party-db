@@ -103,7 +103,7 @@ describe('a sliced collection over a real room', () => {
     const again = thread(c.db.comments, 'A')
     await again.preload()
     expect(ids(again)).toEqual(['a1', 'a2'])
-    expect(c.sent.at(-1)).toEqual({ subscribe: 'comments', slice: 'A', since: dropSeq })
+    expect(c.sent.at(-1)).toEqual({ subscribe: 'comments', slice: 'A', since: dropSeq, ref: expect.any(Number) })
     // the reply was the delta after the drop, not the whole thread again
     const reply = c.batches.slice(frames).filter((b) => b.channel === 'comments')
     expect(reply.some((b) => b.reset)).toBe(false)

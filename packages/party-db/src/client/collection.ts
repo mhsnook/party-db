@@ -96,10 +96,14 @@ export function wireCollections(client: SyncClient, configs: readonly PartyColle
       // a sliced collection loads what its live queries ask for (§18)
       syncMode: sliceBy === undefined ? 'eager' : 'on-demand',
       sync: {
+        // the room sends whole rows, and an insert over a key we hold replaces it (apply.ts)
+        rowUpdateMode: 'full',
         sync: (params) =>
           sliceBy === undefined
             ? client.register(cfg.name, params)
-            : client.registerSliced(cfg.name, params, { column: sliceBy, rows: () => params.collection.entries() }),
+            : // not `entries()`: that hides a row under an optimistic delete, and a slice's
+              // snapshot would leave it behind
+              client.registerSliced(cfg.name, params, { column: sliceBy, rows: () => params.collection._state.acceptedSyncedEntries() }),
       },
       onInsert: persist,
       onUpdate: persist,
@@ -110,7 +114,8 @@ export function wireCollections(client: SyncClient, configs: readonly PartyColle
   }
   for (const cfg of configs) {
     if (cfg.sliceBy !== undefined) client.declareSliced(cfg.name)
-    if (readsPublic(cfg)) client.declarePublic(cfg.name, cfg.snapshot === false)
+    else client.declare(cfg.name)
+    if (readsPublic(cfg)) client.declarePublic(cfg.name)
     db[cfg.name] = build(cfg)
   }
   // After a reset emptied every collection an identity can change: put a fresh one

@@ -295,17 +295,52 @@ TanStack DB's own API.
 
 ## 8. Reconnect is a delta, not a re-snapshot
 
-The client tracks its highest applied `seq` and sends `?since=<seq>` on every
-(re)connect (a partysocket `query` function, re-evaluated per connect). The
-server replays `_oplog WHERE seq > since`. A fresh client (no `since`) gets a
-full snapshot followed by a `ready` sentinel.
+A **scope** is what one subscribe covers: a whole collection, or one slice of it (§18).
+The client keeps a cursor per scope, and every scope loads the same way. It sends
+`{ subscribe, slice?, since? }`, and the room replays `_oplog WHERE seq > since` for that
+scope, then a `ready` marker. With no `since`, the reply is a snapshot.
 
 Why: a returning tab should receive only what it missed, not the whole room.
+
+**A cursor per scope, because a load can be cut short.** With one cursor for the room, the
+first channel's snapshot dated every channel, so a drop partway through a load left the
+rest stale until retention forced a reload (#79). A scope's cursor vouches for that
+scope's rows alone, and everything up to it has been applied:
+
+- **While a scope catches up from its cursor, live ops for it are left out.** A socket is
+  in the room's audience before its subscribes are answered, so the fan-out can arrive
+  first. The reply is read later, so it carries that op again, behind the older ones the
+  scope is missing. A scope with no cursor applies live ops: its snapshot replaces them.
+- **An answered scope's cursor rises with every frame, for any collection.** The room
+  sends in seq order, so a frame at seq 90 proves nothing at or below 90 is still to come.
+  A quiet collection therefore stays inside the retention window while its socket is up.
+
+An insert is written to the collection as an update, which TanStack upserts. Applying an
+op twice is harmless, so a cursor only has to be a lower bound.
+
+**The first subscribes ride in the connect URL**, one per unsliced collection, as
+`?subscribe=<JSON>`. The room answers them with the connect, so a load costs no extra
+round trip. It costs URL length: ≈90 encoded bytes per collection. partyserver keeps that
+URL in the socket's hibernation slot, which the slices share (§18), so past 2 KiB, about 25
+collections, the client dials with `?since=` instead (below). Slices go up as frames once
+the socket opens, since a client can hold a hundred of them.
+
+Each subscribe carries a `ref`, and the room echoes it on every batch of the reply. It
+tells a reply from the fan-out, from the reply to a subscribe the client has replaced, and
+from the reply to another client on the same transport.
+
+**A connect without `?subscribe=` gets every unsliced collection**, from its one
+`?since=<seq>`. That serves a transport of your own, and a client with many collections.
+`since()` is the lowest cursor the collections hold, and undefined while one of them has
+none; the room then sends them all whole, which empties a `snapshot: false` one. This replay has no `ref`, so a
+write that overtakes it can still leave a gap, if the socket also drops before the replay
+ends. To close that window, implement `sendFrame`, `isOpen` and `onOpen`, and put the
+`subscribes()` that `subscribe` is then handed in the URL.
 
 Compaction (see `oplogRetention`) bounds how far back a delta can reach. A cursor
 older than the retained floor cannot be served as a delta — the rows in the gap are
 gone from the oplog — so the server serves a *re-snapshot* instead: `replaySince`
-returns `null` and `onConnect` sends `snapshot()`.
+returns `null` and the core sends `snapshot()`.
 
 Retention defaults to 10,000 rows so a room's oplog can't grow unbounded; set
 `oplogRetention = 0` for the old keep-everything behavior. Each `POST /write` is
@@ -319,9 +354,10 @@ a delta **appends** to the client's state; a re-snapshot **replaces** it, sendin
 
 A collection declared `snapshot: false` skips this one step. On connect it gets no
 rows, only the `ready` marker at the room's seq, and tails from there. Everything
-else above applies unchanged: the table, the `_oplog`, the `?since` delta, and the
-re-snapshot when the cursor is older than retention, which for this collection is
-the same empty batch.
+else above applies unchanged: the table, the `_oplog`, the delta, and the re-snapshot
+when the cursor is older than retention. For this collection that is the same empty
+batch, and it replaces: the rows it tailed go, because some may have been deleted in the
+gap nobody can replay.
 
 Prior art: TanStack DB's own SQLite persistence family
 (`@tanstack/db-sqlite-persistence-core`, behind `browser-db-sqlite-persistence`
@@ -340,21 +376,19 @@ adopting someday.
 Connecting is not the only moment a client needs state. TanStack DB garbage-collects
 a collection once its last subscriber leaves (`gcTime`) and restarts sync on the next
 access, which calls our `sync` again — a second `register` for the same channel, over
-an **empty** collection. The socket never dropped, so `?since` has nothing to heal:
-the client's cursor is current, and a delta from it is empty. Only a snapshot fills
-the restarted collection (#47).
+an **empty** collection. The rows went with the old one, so its cursor no longer
+vouches for anything, and only a snapshot fills the restarted collection (#47).
 
-So the client asks for one. `SyncClient` remembers which channels were registered and
-then torn down; a register for one of those sends `{ subscribe: <channel> }` up the
-socket, through the transport's optional `sendFrame(frame)` hook (`partyTransport`
-implements it as a socket send). Subscribe and unsubscribe (§18) are the **only
-frames a client writes on the WebSocket** — every write goes up as a POST, which is
-what lets the socket hibernate.
+So the client forgets the cursor when the collection goes, and the next register sends
+`{ subscribe: <channel> }` up the socket, through the transport's optional
+`sendFrame(frame)` hook (`partyTransport` implements it as a socket send). Subscribe and
+unsubscribe (§18) are the **only frames a client writes on the WebSocket** — every write
+goes up as a POST, which is what lets the socket hibernate.
 
-The reply is not a new frame type. The server answers with an ordinary snapshot batch
-for that channel — `reset: true`, `ready: true` — to the **requesting connection
-alone**, so it truncate-applies through the same path a stale-cursor re-snapshot
-does, and `isReady` fires again. It goes through the same queue `connect` uses, so a
+It is the subscribe of §8, and gets the same answer: an ordinary snapshot batch for that
+channel — `reset: true`, `ready: true` — to the **requesting connection alone**, so it
+truncate-applies through the same path a stale-cursor re-snapshot does, and `isReady`
+fires again. It goes through the same queue `connect` uses, so a
 concurrent commit can't broadcast a newer seq to that socket before the snapshot
 lands. A request naming a channel the room doesn't serve is dropped, like any frame
 the server can't route (#48).
@@ -363,15 +397,14 @@ An app therefore does not need to pin its collections — the standing no-op
 `subscribeChanges` that keeps GC from ever running (scribble-harness's workaround
 for #47) is no longer a contract a consumer has to know about.
 
-`?since` connect behavior is untouched. For a channel without `sliceBy`, the request
-does not filter what that connection receives afterwards — every subscriber still gets
-that channel's fan-out. A `sliceBy` channel is the one that routes per subscription
-(§18).
+For a channel without `sliceBy`, a subscribe does not filter what that connection receives afterwards: every socket gets that channel's fan-out,
+and the client drops it while no collection wants it. A `sliceBy` channel is the one that
+routes per subscription (§18).
 
 A transport that doesn't implement `sendFrame` degrades, and not gently: the
 restarted collection still takes whatever streams in next, but nothing marks it
-ready again — only a `ready` batch does, and a delta isn't one — so it stays in
-`loading` and `preload()` never resolves. Implement the hook in a custom transport.
+ready again until a reconnect reloads it, so it stays in `loading` and `preload()` does
+not resolve. Implement the hook in a custom transport.
 
 The frame is also the one party-db input no gate can reach. A POST passes the lobby
 (§10) and the size caps; a connect passes the lobby and the client's reconnect
@@ -574,8 +607,8 @@ story (`postgres-todo.md`), not something `commit` can close.
 `PartyDbCore` (`src/server/core.ts`) holds the core functionality of a room:
 
 - the adapter, which the host builds over its own storage
-- `connect(send | conn, url, viewer?)` — the `?since` cursor parse, `replaySince` vs
-  `snapshot`, sent atomically through the write queue (§8), filtered to
+- `connect(send | conn, url, viewer?)` — the subscribes or the `?since` in the connect
+  URL, `replaySince` vs `snapshot`, sent atomically through the write queue (§8), filtered to
   what the socket's user may read (§17)
 - `broadcast(message, audience)` — the host's fan-out, handed the audience each
   frame is for: `'all'`, `'authed'`, `{ uid }`, or `{ role }` (§17)
@@ -605,7 +638,9 @@ extends another partyserver `Server`, such as an agents-SDK `AIChatAgent`
 (scribble-harness's Article Agent, the first consumer, #43). That host holds the core
 instead: it constructs the core in its `onStart` over its own storage, calls
 `init()`, and forwards its `onConnect` / `onMessage` / `onRequest` events. Forwarding
-`onMessage` is what serves §8a's snapshot request; a host may forward every message,
+`onMessage` is what serves §8a's snapshot request and §18's slices; the first load and
+every catch-up of an unsliced collection come with the connect, so a host that forwards
+only the `url` still gets those. A host may forward every message,
 since the core drops any frame that is not its own — but it forwards *as well as*
 running its own dispatch, never instead of it, or the host loses its own protocol.
 A `PartyDbServer` subclass that overrides `onMessage` chains with
@@ -649,7 +684,9 @@ Neither half moves us off TanStack's own vocabulary. The wire type is still
 `Omit<ChangeMessage, 'key'>` (§2), unchanged; `mutation.changes` is TanStack's own
 record of what a mutation touched, and its docs hand exactly that to an API patch
 call. Down the stream we still send the whole resolved row, which is valid under
-either `rowUpdateMode` (their default, `partial`, merges it; `full` replaces).
+either `rowUpdateMode` (their default, `partial`, merges it; `full` replaces). We set
+`full`, because every insert is applied as an update (§8), and one over a key the client
+holds must replace that row.
 
 **Only the changed columns travel.** `toEvent` builds an update's `value` from
 `mutation.changes` plus the key — never `mutation.modified`. The server already SETs
@@ -770,14 +807,14 @@ by then a role change, a user switch and a sign-in look the same:
 
 1. **Drop, on the event itself.** A 4001 restarts the client in its close handler,
    not on the next open, so a redial the lobby refuses leaves nothing behind.
-   - The cursor is forgotten. The client owns it, beside the rows it vouches for,
-     and the transport only reads it at dial time.
+   - The cursors of those collections are forgotten. The client owns them, beside the
+     rows they vouch for, and the transport only reads them at dial time.
    - In-flight writes reject with `DroppedError`, and TanStack rolls their overlays
      back.
    - Until the next socket opens, frames from the old one are ignored and no
      subscribe is sent.
-   - A collection with a `'public'` read is kept: everyone reads the same rows of
-     it, so the redial's `reset` snapshot replaces them in place (`readsPublic`).
+   - A collection with a `'public'` read is kept (`readsPublic`): everyone reads the
+     same rows of it. It keeps its cursor too, so the redial replays what it missed.
    - Every other old collection is emptied, then detached. A query nobody rebuilds shows
      it empty, never the old rows. A sliced collection gets a delete per row, not a
      truncate: on an on-demand collection TanStack holds a truncate's deletes back
@@ -890,36 +927,35 @@ Over-fetching is always safe here, because the live query still filters what it
 shows. A collection without `sliceBy` is unchanged.
 
 **The wire.** The client sends `{ subscribe: channel, slice?, since? }` and
-`{ unsubscribe: channel, slice? }` up the socket. These replace §8a's
-`{ snapshot }`: a subscribe with no `slice` on an unsliced channel is that request.
+`{ unsubscribe: channel, slice? }` up the socket. It is the subscribe of §8, for one slice.
 The reply is ordinary batches ending in one marked `ready` and `slice`:
 
 - the slice's delta after `since`, when the `_oplog` still holds it
 - otherwise a snapshot read with `WHERE "<sliceBy>" = ?`, marked `reset`
 
 A `reset` that names a `slice` replaces only that slice's rows on the client. The
-client finds them through the collection's own `entries()`. The read filter keeps a
+client finds them in the rows TanStack holds from sync, not in the collection's own
+`entries()`: those hide a row under an optimistic delete, and the row would come back once
+that write settled. The read filter keeps a
 `ready` batch even when it filters out every row, as it keeps a `reset` one: an
 owner-only slice must not leave the client's load waiting forever.
 
 **The client owns each slice's cursor.** Each slice is refcounted across the
 queries that want it. When the last one lets go, the client unsubscribes and
-remembers the highest seq it has seen. The room sends in seq order, so everything up
-to that seq has arrived. Re-opening the thread sends that seq as `since` and gets a
-delta.
+remembers the slice's cursor. Re-opening the thread sends it as `since` and gets a delta.
 
 A release waits one microtask before unsubscribing. TanStack reloads every subset
 after a truncate as an unload/load pair, and that pair must not cost a round trip.
-When the socket reopens, every live subscription goes up again from the same seq.
+When the socket reopens, every live subscription goes up again, each from its own cursor.
 A reset (§17) is the exception: it retires the collection with its subscriptions,
 and the fresh collection's live queries subscribe with no cursor.
 
 **Two client-side rules make over-delivery harmless:**
 
 - A row for a slice the client isn't subscribed to is dropped.
-- An insert on a sliced channel is written as an update. TanStack upserts an update
-  to a missing key, so a replay that overlaps what a whole-channel subscription
-  already sent cannot throw `DuplicateKeySyncError`.
+- A query with no slice in its `where` holds the whole channel beside another query's
+  slice. A replay for one leaves out an op the other already holds, so it cannot put an
+  older version of a row back.
 
 **Routing is an index, not a scan.** Durable Object tags are fixed when a socket is
 accepted, and a socket has at most 10. A subscription changes after connect, so it

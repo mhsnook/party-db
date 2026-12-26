@@ -28,31 +28,27 @@ export type ChannelSink = {
   truncate: () => void
 }
 
-// How a sliced collection's batches apply (docs/architecture.md §18).
-export type SliceApply = {
+// What a slice's snapshot needs to replace that slice's rows (docs/architecture.md §18).
+export type SliceRows = {
   column: string
-  // the rows the collection holds now, to find the ones a slice snapshot replaces.
+  // the rows the room sent that the collection still holds, optimistic writes left out
   rows: () => Iterable<[Key, object]>
-  // false for a row in a slice this client is not subscribed to: the room may
-  // send one (over-delivery is its safe failure), and we drop it.
-  accepts: (row: Record<string, unknown>) => boolean
 }
 
 // Apply one ordered batch to one channel's sink. begin/commit bracket the batch so
 // a multi-op batch (add a post AND tag it) lands atomically. A `reset` batch
 // replaces rather than appends: it truncates first, in the same window, so the
-// clear and the reload land in one commit (docs/architecture.md §8).
+// clear and the reload land in one commit (docs/architecture.md §8). On a sliced
+// collection, a reset that names a `slice` replaces only that slice's rows.
 //
-// On a sliced collection, a reset that names a `slice` replaces only that slice's
-// rows, and every insert is written as an update: TanStack upserts an update to
-// a missing key, so a row that arrives twice (a replay overlapping what a
-// whole-channel subscription already sent) cannot throw a duplicate-key error.
-export function applyBatch(sink: ChannelSink, batch: SequencedBatch, slicing?: SliceApply): true | Promise<void> {
-  const ops = slicing ? batch.ops.filter((op) => slicing.accepts(op.value)) : batch.ops
+// Every insert is written as an update. TanStack upserts an update to a missing key,
+// so a row that arrives twice cannot throw a duplicate-key error, and a cursor only
+// has to be a lower bound.
+export function applyBatch(sink: ChannelSink, batch: SequencedBatch, slicing?: SliceRows): true | Promise<void> {
   let receipt: true | Promise<void> = true
   // a zero-op reset still opens the window — an emptied room must clear too;
   // a non-reset empty batch stays a no-op.
-  if (batch.reset || ops.length) {
+  if (batch.reset || batch.ops.length) {
     sink.begin()
     if (batch.reset && slicing && batch.slice !== undefined) {
       const id = idOf(batch.slice)
@@ -61,7 +57,7 @@ export function applyBatch(sink: ChannelSink, batch: SequencedBatch, slicing?: S
     } else if (batch.reset) {
       sink.truncate()
     }
-    for (const op of ops) sink.write(slicing && op.type === 'insert' ? { ...op, type: 'update' } : op)
+    for (const op of batch.ops) sink.write(op.type === 'insert' ? { ...op, type: 'update' } : op)
     const committed = sink.commit()
     if (committed instanceof Promise) receipt = committed
   }

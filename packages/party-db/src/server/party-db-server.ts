@@ -160,9 +160,9 @@ export class PartyDbServer<Env extends Cloudflare.Env = Cloudflare.Env> extends 
 
   // Close every socket of `uid`, so each redials and is judged by the identity
   // the `auth` hook resolves now. Call it when a user's roles change or they are
-  // deactivated: a socket's identity is fixed at connect. The client drops its
-  // cursor on this close (`CLOSE_IDENTITY_CHANGED`) and reloads a full snapshot,
-  // which also takes back rows the old identity could read. A room whose reads are
+  // deactivated: a socket's identity is fixed at connect. On this close
+  // (`CLOSE_IDENTITY_CHANGED`) the client drops every collection an identity decides
+  // and reloads it, which takes back rows the old identity could read. A room whose reads are
   // all public tags no socket by user, so there this closes nothing.
   reconnectUser(uid: string, reason = 'identity changed'): void {
     for (const conn of this.getConnections(audienceTag({ uid }))) conn.close(CLOSE_IDENTITY_CHANGED, reason)
