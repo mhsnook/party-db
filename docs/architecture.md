@@ -177,13 +177,31 @@ column are sent as they are.
 
 - **The core applies the rule** (`declaredOnly` in `access.ts`), so it holds for a custom
   adapter, and for `_oplog` entries logged while an older schema still listed the column.
-- **The bundled adapters drop the column as they decode a row,** so a row they read is
-  logged without it. A delete or a `previousValue` is logged as the client sent it.
+- **The bundled adapters never log the column.** They drop it as they decode a row, and
+  the core drops it from a delete's value and a `previousValue` before the write.
 - **`commit()` returns filtered rows too** (§14), the same ones it broadcasts.
 - **They still read with `SELECT *`.** Naming the columns would fail every read of a table
   that lacks one the schema lists, such as an optional field only the client uses.
-- **A client cannot write the column either.** The server writes only the columns the
-  schema lists, so an unlisted column gets its value from the database.
+- **Nothing writes an unlisted column through party-db.** The server writes only the
+  columns the schema lists, so an unlisted one gets its value from the database.
+
+`serverOnly: ['internal_note']` is for a column host code has to write. The schema lists
+it, `commit()` can set it, and it is filtered everywhere an unlisted column is, the
+`_oplog` and `commit()`'s own result included.
+
+- **A client insert or update that names it is a 400.** Dropping the value instead would
+  let the client believe it was stored. A delete's value and an update's `previousValue`
+  may still hold it, because a tab opened before the column was made private has it.
+- **It must be optional in the schema, with no default.** Client and server share the
+  schema, so a required column would type a value that never arrives and fail every client
+  insert, and a default would add the column to every client insert. The types refuse a
+  required one, and the room refuses to start on either.
+- **It cannot be the `key`, the `ownerColumn` or the `sliceBy` column.** The first places
+  the row on the client; the other two route each frame, after the filter has run.
+- **A client that may delete and insert can still clear it,** by deleting the row and
+  inserting it again. The new row gets the database's default.
+- **A `commit()` that changes only this column still sends an update.** Its row looks
+  unchanged to clients, but they can tell that a write happened.
 
 This ability to maintain transactional integrity means that what you currently
 implement as RPC functions, where you write one table, and then another, and

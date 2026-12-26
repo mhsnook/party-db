@@ -27,8 +27,8 @@ export type StructuredPlan = {
   kind: 'structured'
   name: string
   key: string
-  cols: ColumnSpec[]
-  kinds: Map<string, ColumnKind>
+  cols: ColumnSpec[] // every column a write may name
+  kinds: Map<string, ColumnKind> // the columns a read keeps: no `serverOnly` ones
   snapshot: boolean
   sliceBy?: string
 }
@@ -45,12 +45,13 @@ export function buildPlans(collections: PartyCollection<any>[]): Map<string, Pla
     const name = assertIdent(c.name)
     const key = assertIdent(c.key)
     const cols = columnsOf(c.schema)
+    const sent = cols?.filter((col) => !c.serverOnly?.includes(col.name))
     const snapshot = c.snapshot !== false
     const sliceBy = c.sliceBy === undefined ? undefined : sliceColumn(c, cols)
     plans.set(
       name,
-      cols
-        ? { kind: 'structured', name, key, cols, kinds: kindsOf(cols, key), snapshot, sliceBy }
+      cols && sent
+        ? { kind: 'structured', name, key, cols, kinds: kindsOf(sent, key), snapshot, sliceBy }
         : { kind: 'blob', name, key, snapshot },
     )
   }
@@ -266,7 +267,7 @@ export function resolvedOpJsonExpr(plan: StructuredPlan, op: WriteEvent): { expr
   }
 
   const hasPrev = op.type === 'update' && op.previousValue !== undefined
-  const valueObj = `json_object(${plan.cols.map((c) => `'${c.name}', ${columnJsonExpr(c)}`).join(', ')})`
+  const valueObj = `json_object(${plan.cols.filter((c) => plan.kinds.has(c.name)).map((c) => `'${c.name}', ${columnJsonExpr(c)}`).join(', ')})`
   const objectPairs = [
     `'type', '${op.type}'`,
     `'value', ${valueObj}`,

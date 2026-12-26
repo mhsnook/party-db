@@ -46,6 +46,12 @@ export type UidColumn<T> = string extends keyof T
   ? keyof T & string
   : { [K in keyof T]-?: NonNullable<T[K]> extends string | number | bigint ? K : never }[keyof T] & string
 
+// The columns of `T` that `serverOnly` may name: the optional ones. A client never
+// receives the column, so a required one would type a value that is never there.
+export type ServerOnlyColumn<T> = string extends keyof T
+  ? keyof T & string
+  : { [K in keyof T]-?: undefined extends T[K] ? K : never }[keyof T] & string
+
 // `Name` and `Key` keep the literal collection name and key column, so
 // `createPartyDb` can type `db.todos` as `Collection<Todo, string>`.
 export type PartyCollection<
@@ -72,6 +78,10 @@ export type PartyCollection<
   // the subscription. The column must never change on a row: an update that
   // carries it is refused (docs/architecture.md §18).
   sliceBy?: UidColumn<T>
+  // Columns the server stores and never sends. Host code writes them with
+  // `commit()`; a client insert or update that names one is refused. Each must be
+  // optional in the schema, with no default (docs/architecture.md §5).
+  serverOnly?: readonly ServerOnlyColumn<T>[]
   // `false` skips the connect-time load: a connecting client gets no rows for this
   // collection, only a `ready` marker, and tails the fan-out from there. The table
   // and the `_oplog` are untouched, so a reconnect still replays what it missed

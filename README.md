@@ -352,6 +352,7 @@ Per collection, on `definePartyCollection`:
 | `schema` | none | a Zod or StandardSchema. With a Zod object, only the columns it lists are sent to clients. Omitted, or a schema party-db can't read columns from, the room stores the collection as opaque blobs (embedded only) |
 | `ownerColumn` | none | the column that must equal the writer's uid for an `'owner'` policy; set alone, it makes the collection fully private |
 | `access` | `'public'` | who may read, insert, update and delete: one policy or grant, or one per verb (`docs/architecture.md` §17 and [Roles](#roles)) |
+| `serverOnly` | none | columns the server stores and never sends. Your own `commit()` can write them; a client insert or update that names one is rejected 400. Each must be optional in `schema`, with no default ([cookbook 9](docs/cookbooks/09-server-originated-writes.md#a-column-only-the-server-sees)) |
 | `snapshot` | `true` | `false` sends a connecting client no rows for this collection; it tails from there, and reconnects still fill the gap |
 
 Per room, as class fields on your `PartyDbServer` subclass:
