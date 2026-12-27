@@ -26,6 +26,9 @@ import type { PersistenceAdapter, WriteIdentity, WriteRejection } from './persis
 import { pgDecodeRow, pgEncode } from './columns.ts'
 import {
   buildPlans,
+  canReplay,
+  compactStmt,
+  epochInsertStmt,
   readRowsStmts,
   replayFilter,
   resolveStructured,
@@ -34,6 +37,8 @@ import {
   snapshotPlans,
   structuredStmt,
   toPg,
+  EPOCH_READ,
+  WINDOW_READ,
   type Plan,
   type StructuredPlan,
 } from './statements.ts'
@@ -66,6 +71,7 @@ export class PgAdapter implements PersistenceAdapter {
   private plans: Map<string, Plan>
   private retention: number
   private client: PgClient | null = null
+  private epochId?: string
 
   constructor(
     private connect: PgConnect,
@@ -118,6 +124,13 @@ export class PgAdapter implements PersistenceAdapter {
     }
     const c = await this.conn()
     await c.query(`CREATE TABLE IF NOT EXISTS _oplog (seq BIGSERIAL PRIMARY KEY, channel TEXT NOT NULL, ops JSONB NOT NULL)`)
+    const { sql, binds } = epochInsertStmt()
+    await c.query(toPg(sql), binds)
+    this.epochId = (await c.query<{ ops: string }>(EPOCH_READ)).rows[0]?.ops
+  }
+
+  epoch() {
+    return this.epochId
   }
 
   async write(batches: WriteBatch[], identity?: WriteIdentity): Promise<SequencedBatch[]> {
@@ -243,7 +256,8 @@ export class PgAdapter implements PersistenceAdapter {
   // highest seqs, which is all replaySince's floor check needs.
   private async compact(c: PgClient): Promise<void> {
     if (!this.retention) return
-    await c.query(toPg(`DELETE FROM _oplog WHERE seq <= (SELECT MAX(seq) FROM _oplog) - ?`), [this.retention])
+    const { sql, binds } = compactStmt(this.retention)
+    await c.query(toPg(sql), binds)
   }
 
   // The rows as they stand for these keys: what the write reads to authorize an
@@ -300,11 +314,8 @@ export class PgAdapter implements PersistenceAdapter {
   // already parsed (JSONB), so unlike the SQLite/D1 paths there is no JSON.parse.
   async replaySince(since: number, channel?: string): Promise<SequencedBatch[] | null> {
     const c = await this.conn()
-    const minRes = await c.query<{ m: unknown }>(`SELECT MIN(seq) AS m FROM _oplog`)
-    const min = Number(minRes.rows[0]?.m ?? 0)
-    // min > 0 means everything below it was compacted; if the client's next-needed
-    // seq (since+1) is already gone, heal with a snapshot rather than drop rows.
-    if (min > 0 && since + 1 < min) return null
+    const window = await c.query<{ oldest: unknown; newest: unknown }>(WINDOW_READ)
+    if (!canReplay(since, window.rows[0])) return null
     const only = replayFilter(this.plans, channel)
     const res = await c.query<{ seq: unknown; channel: string; ops: WriteEvent[] }>(
       toPg(`SELECT seq, channel, ops FROM _oplog WHERE seq > ?${only.sql} ORDER BY seq`),

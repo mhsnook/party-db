@@ -133,7 +133,7 @@ describe.skipIf(!PG_URL)('PgAdapter (real Postgres)', () => {
         ]),
       ).rejects.toThrow(/update matched no row \(channel "todos", key "ghost"\)/)
       expect(await count('todos')).toBe(0) // nothing created
-      expect(await count('_oplog')).toBe(0) // and no phantom op logged
+      expect(await count('_oplog WHERE seq > 0')).toBe(0) // and no phantom op logged
     })
 
     it('an update writes only the columns it carries', async () => {
@@ -162,7 +162,7 @@ describe.skipIf(!PG_URL)('PgAdapter (real Postgres)', () => {
 
       // 'b' never landed; only the seed remains; the _oplog did not grow
       expect((await rows(`SELECT id FROM todos ORDER BY id`)).map((r) => r.id)).toEqual(['a'])
-      expect(await count('_oplog')).toBe(1)
+      expect(await count('_oplog WHERE seq > 0')).toBe(1)
 
       // the BIGSERIAL advanced during the rolled-back attempt (Postgres sequences
       // are non-transactional), so the seq it allocated was BURNED, not emitted: the

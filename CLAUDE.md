@@ -53,7 +53,7 @@ The read path is the same pipe backwards, one **scope** at a time: a whole chann
 slice of it. Each scope has its own cursor (`ChannelScopes`) and loads with one
 `{ subscribe, slice?, since?, ref }`. The room answers with the `_oplog` delta after `since` and a
 `ready` marker; with no cursor, or one older than retention, it sends a snapshot marked
-`reset: true` instead (§8). Unsliced channels put their subscribes in the connect URL, and
+`reset: true` instead (§8). A cursor from another life of the log gets one too (§8b). Unsliced channels put their subscribes in the connect URL, and
 `PartyDbCore.connect` answers them. A collection that registers a SECOND time (TanStack GC
 dropped the first one) sends its subscribe on the socket — `PartyDbCore.handleMessage`, §8a. So
 does a `sliceBy` collection, whose live queries' `where` name the slices, and the room routes
@@ -99,6 +99,9 @@ Vocabulary, used exactly this way everywhere:
   its cursor, a live op for it is left out, because the reply carries it again; counting its
   seq would hide the older ops the scope is missing. Every apply is an upsert
   (`docs/architecture.md` §8).
+- **`_oplog` seq 0 is the room's epoch, not an entry.** A cursor or an acked seq means
+  something only within one epoch, so a client that meets a new one forgets both. Any new
+  statement on the `_oplog` must leave that row out (`docs/architecture.md` §8b).
 - **Anonymous writes fail closed.** If `auth` is set and the POST resolves no identity, the server
   rejects it 401 unless the subclass names an `anonRole`.
 - **The wire is mode-invariant.** A client cannot tell which mode its room runs. Changing mode is a

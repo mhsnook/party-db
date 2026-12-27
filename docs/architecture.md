@@ -256,7 +256,7 @@ Why: we never invent a separate counter, and we only ever rely on `seq`
 puts it (§1).** It is one table we own, auto-created, and the *only* footprint we
 leave in your database — your own tables are never created, migrated, or altered. It
 commits in the same transaction as your data, so the log and the rows it indexes
-stay in lockstep.
+stay in lockstep. Its row at `seq` 0 is not an entry: it holds the room's epoch (§8b).
 
 ## 7. Optimistic → ack → settlement, flicker-free
 
@@ -320,8 +320,8 @@ op twice is harmless, so a cursor only has to be a lower bound.
 
 **The first subscribes ride in the connect URL**, one per unsliced collection, as
 `?subscribe=<JSON>`. The room answers them with the connect, so a load costs no extra
-round trip. It costs URL length: ≈90 encoded bytes per collection. partyserver keeps that
-URL in the socket's hibernation slot, which the slices share (§18), so past 2 KiB, about 25
+round trip. It costs URL length: ≈100 encoded bytes per collection. partyserver keeps that
+URL in the socket's hibernation slot, which the slices share (§18), so past 2.5 KiB, about 25
 collections, the client dials with `?since=` instead (below). Slices go up as frames once
 the socket opens, since a client can hold a hundred of them.
 
@@ -340,7 +340,8 @@ ends. To close that window, implement `sendFrame`, `isOpen` and `onOpen`, and pu
 Compaction (see `oplogRetention`) bounds how far back a delta can reach. A cursor
 older than the retained floor cannot be served as a delta — the rows in the gap are
 gone from the oplog — so the server serves a *re-snapshot* instead: `replaySince`
-returns `null` and the core sends `snapshot()`.
+returns `null` and the core sends `snapshot()`. A cursor newer than the newest entry gets
+the same answer, and so does one from another epoch (§8b).
 
 Retention defaults to 10,000 rows so a room's oplog can't grow unbounded; set
 `oplogRetention = 0` for the old keep-everything behavior. Each `POST /write` is
@@ -413,6 +414,46 @@ UI action rather than a network event. So a client that re-registers in a loop c
 queue full-table reads ahead of the room's writes. Accepted pre-1.0, and named here
 so it isn't rediscovered: the fix, when it's wanted, is to coalesce a channel's
 in-flight request per connection rather than to rate-limit the door.
+
+### 8b. A log that starts over gets a new epoch
+
+A room's log can lose entries that clients have already seen: a Durable Object's storage
+is wiped, or a database is recreated or restored from a backup. Its seqs then count up
+again from a lower number, and a client's cursor names a different place in the new log.
+Served as a delta, that cursor leaves rows on screen that no longer exist, and skips new
+ones (#83).
+
+So every log has an **epoch**, a random id for one life of the log. The adapter creates it
+the first time it boots on a log without one, an existing room's included, and keeps it in
+the `_oplog` at `seq` 0, which no write is ever given. Compaction and the replay floor
+leave that row out. It is in the log and not in a table of its own because the two must be
+wiped together, and because `_oplog` is the only table we own.
+
+- **The room names its epoch** on every frame it sends and on every `WriteAck`. Every frame,
+  because a hibernated room can wake over a new log with its sockets still open. Those
+  clients learn of it from the next frame the room sends.
+- **The client sends it back with each cursor**, as `since=<epoch>.<seq>`. Another epoch
+  gets a snapshot. A bare seq names no epoch and is taken at its word.
+- **When the epoch changes, the client forgets every cursor and settlement mark**, and asks
+  again for each scope that is not already waiting for a reply. A write acknowledged under
+  the old epoch settles on its collection's next frame.
+
+**After you restore a backup, give the room a new epoch.** A restore brings the old epoch
+back with the old log. The room can still tell that a cursor past its newest entry is
+wrong, and answers it with a snapshot. It can't tell once new writes have passed that
+cursor, so run this on the restored database:
+
+```sql
+DELETE FROM _oplog WHERE seq = 0
+```
+
+Then restart the rooms, since each one reads its epoch when it starts. For D1 and
+Postgres, a deploy restarts them all. For a Durable Object's own storage, run the
+statement inside the restored object, then `await ctx.storage.sync()` and `ctx.abort()`.
+Every client reloads once.
+
+An adapter of your own can implement `epoch()`. Without it, a room still catches a cursor
+past its newest entry if the adapter's `replaySince` returns `null` for one.
 
 ## 9. Broadcast inline, after commit, before responding
 

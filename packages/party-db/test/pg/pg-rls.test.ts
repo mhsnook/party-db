@@ -138,7 +138,7 @@ describe.skipIf(!PG_URL)('Postgres-native RLS (real Postgres, RLS-subject connec
     expect(rej!.status).toBe(403)
     // the whole POST rolled back: no row, and the oplog did not grow
     expect(await docRows()).toEqual([])
-    expect(Number((await admin.query(`SELECT count(*)::int c FROM _oplog`)).rows[0].c)).toBe(0)
+    expect(Number((await admin.query(`SELECT count(*)::int c FROM _oplog WHERE seq > 0`)).rows[0].c)).toBe(0)
   })
 
   it("writing a row without any identity is refused (the policy sees no claim) → 403", async () => {

@@ -326,6 +326,10 @@ stateDiagram-v2
     [*] --> Settled: channel mark already at or past seq
     [*] --> Pending
     Pending --> Settled: observe raises the channel mark to seq
+    Pending --> Outdated: the room enters another epoch
+    Outdated --> Settled: the channel's next frame
+    Outdated --> TimedOut: settleTimeoutMs elapses
+    Outdated --> Rejected: rejectAll on close, or reset
     Pending --> TimedOut: settleTimeoutMs elapses
     Pending --> Rejected: rejectAll on close, or reset
     Settled --> [*]
@@ -338,7 +342,13 @@ The default timeout is 30 s; `Infinity` disables it. A close rejects with
 
 **The marks are not the cursors.** A scope's cursor says what to ask for next. A channel's
 mark says which writes have reached the screen, and only a frame of that channel raises
-it. Both only move up, and neither moves while machine 2 is Gated.
+it. Within one epoch both only move up, and neither moves while machine 2 is Gated.
+
+**A log that started over forgets both** (`SeqTracker.restarts`, `ChannelScopes.restart`).
+The sign is a frame that names a new epoch, or a snapshot from before a seq the client has
+seen (architecture §8b). Each scope with no `ask` then asks again. A waiter compares its seq with the marks
+only when both are from the same epoch. A write can be acknowledged by the restarted room
+before the socket has caught up; it waits for the new epoch, then settles as usual.
 
 `ChannelScopes` holds a mark back while a live op waits on a scope's reply (`withheld`).
 The op's row is not on screen yet, so settling its write would flicker. `owed` keeps the
@@ -487,20 +497,21 @@ stateDiagram-v2
 The `_oplog` is durable state (CLAUDE.md, "Three kinds of contract"). Its rows form a
 window `[min, max]`. Each write transaction appends one row per batch, then compacts:
 `DELETE FROM _oplog WHERE seq <= MAX(seq) - retention`. The default retention is
-10,000 rows; 0 keeps every row. SQLite and D1 seqs are contiguous (`AUTOINCREMENT`);
+10,000 rows; 0 keeps every row. The row at seq 0 holds the epoch (architecture §8b) and is
+outside the window: no compaction, floor check or replay reads it as an entry. SQLite and D1 seqs are contiguous (`AUTOINCREMENT`);
 Postgres seqs have gaps (`BIGSERIAL` burns numbers on rollback), and nothing depends on
 contiguity.
 
 Every subscribe is classified by its `since`, whether it came in the connect URL or up the
-socket (`PartyDbCore.answer`, `cursorParam`, `replaySince`):
+socket (`PartyDbCore.answer`, `seqOf`, `replaySince`):
 
 ```mermaid
 stateDiagram-v2
     [*] --> Parse: since
-    Parse --> Snapshot: missing, or not a non-negative integer
-    Parse --> FloorCheck: integer cursor
-    FloorCheck --> Snapshot: since plus 1 is below min
-    FloorCheck --> Delta: otherwise
+    Parse --> Snapshot: missing, holds no whole seq, or names another epoch
+    Parse --> WindowCheck: a seq with this epoch, or with none
+    WindowCheck --> Snapshot: since plus 1 is below min, or since is above max
+    WindowCheck --> Delta: otherwise
     Snapshot --> [*]: reset and ready
     Delta --> [*]: oplog rows after since, possibly none, then a ready marker
 ```
@@ -640,18 +651,15 @@ stateDiagram-v2
 ## Edges the machines leave open
 
 These are the cases I found no transition for. Each states what the code does today.
-`test/state-machine-edges.test.ts` asserts the behavior we want for edges 1, 4 and 5.
+`test/state-machine-edges.test.ts` asserts the behavior we want for edges 4 and 5.
 Each of those tests is marked `it.fails`: it passes while the edge is open, and fails the
 suite once the edge is closed. Edge 3 is pinned as passing in
 `test/party-transport.test.ts`. The fixes are tracked in the v0.3 milestone.
 
-1. **A cursor ahead of the room's head** (#83). If the room's `_oplog` restarts below a
-   client's cursor (the DO's storage was wiped, or a D1 or Postgres database was
-   restored), `replaySince` serves that cursor as an empty delta. Neither floor check
-   compares `since` with `max`. The client keeps its old rows. Its cursors and its tracker
-   marks never move down, so later seqs below the old cursor settle writes at once, and the
-   next reconnect sends the old cursors again. A reset is no way out for a public
-   collection, which keeps its cursor; closing the client and building a new one is.
+1. **Closed (#83).** A room whose `_oplog` restarted below a client's cursor served that
+   cursor as a delta, so the client kept rows that no longer existed. Its log now has an
+   epoch, and a cursor from another one gets a snapshot (architecture §8b). One case needs
+   a step from the operator: a restored backup brings its old epoch back.
 2. **Closed (#79).** A `snapshot: false` collection kept rows its gap had deleted, and
    missed rows written while a reset redialed. It now asks from its own cursor like every
    scope, and empties when the room no longer holds that cursor.

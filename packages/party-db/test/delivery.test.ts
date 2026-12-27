@@ -428,6 +428,142 @@ describe('two clients on one transport', () => {
   })
 })
 
+describe('a room that lost its storage', () => {
+  it('reloads every collection, a public one kept by a reset included', async () => {
+    const { room, ann } = await loaded()
+    await room.write('feed', 'insert', { id: 'f1' })
+    await room.write('comments', 'insert', { id: 'c1', thread_id: 'A' })
+    await settled(ann)
+    await ann.socket.drop()
+    await room.boot()
+    // enough writes to pass every cursor the client holds
+    for (let i = 1; i <= 12; i++) await room.write('notes', 'insert', { id: `v${i}` })
+    ann.party.reset()
+    await settled(ann)
+    expect(ann.ids('notes')).toHaveLength(12)
+    expect(ann.ids('feed')).toEqual([])
+  })
+
+  it('settles a write acknowledged before the loss, and waits for the stream on ones after it', async () => {
+    const { room, ann } = await loaded()
+    for (let i = 1; i <= 5; i++) await room.write('notes', 'insert', { id: `x${i}` })
+    await settled(ann)
+    const before = ann.write('notes', 'insert', { id: 'lost' })
+    await flush()
+    await ann.socket.drop()
+    await room.boot()
+    await ann.socket.dial()
+    expect(before.outcome).toBeUndefined()
+    await ann.socket.deliver()
+    expect(before.outcome).toBe('resolved')
+    expect(ann.ids('notes')).toEqual([])
+
+    const after = ann.write('notes', 'insert', { id: 'kept' })
+    await flush()
+    expect(after.outcome).toBeUndefined() // its seq is below ones from the old log
+    await settled(ann)
+    expect(after.outcome).toBe('resolved')
+    expect(ann.ids('notes')).toEqual(['kept'])
+  })
+
+  it('does not settle a write by its old cursors when the new room acknowledges it first', async () => {
+    const { room, ann } = await loaded()
+    for (let i = 1; i <= 5; i++) await room.write('notes', 'insert', { id: `x${i}` })
+    await settled(ann)
+    await ann.socket.drop()
+    await room.boot()
+    const write = ann.write('notes', 'insert', { id: 'early' })
+    await flush()
+    expect(write.outcome).toBeUndefined()
+    await settled(ann)
+    expect(write.outcome).toBe('resolved')
+    expect(ann.ids('notes')).toEqual(['early'])
+  })
+
+  it('reloads every collection and slice when the sockets stay open', async () => {
+    const { room, ann } = await loaded()
+    await room.write('comments', 'insert', { id: 'c1', thread_id: 'A' })
+    for (let i = 1; i <= 5; i++) await room.write('feed', 'insert', { id: `f${i}` })
+    await settled(ann)
+    await room.boot()
+    const write = ann.write('notes', 'insert', { id: 'first' })
+    await settled(ann)
+    expect(write.outcome).toBe('resolved')
+    expect(ann.ids('notes')).toEqual(['first'])
+    expect(ann.ids('feed')).toEqual([])
+    expect(ann.ids('comments')).toEqual([])
+  })
+
+  it('loads a slice whole when it was closed before the loss and opened after it', async () => {
+    const { room, ann } = await loaded()
+    for (let i = 1; i <= 5; i++) await room.write('notes', 'insert', { id: `x${i}` })
+    await settled(ann)
+    await ann.unwatch('A')
+    await ann.socket.pump()
+    await ann.socket.drop()
+    await room.boot()
+    for (let i = 1; i <= 12; i++) await room.write('comments', 'insert', { id: `v${i}`, thread_id: 'A' })
+    await settled(ann)
+    ann.watch('A')
+    await settled(ann)
+    expect(ann.ids('comments')).toHaveLength(12)
+  })
+
+  it('does not settle a write by an op held back before the loss', async () => {
+    const { room, ann } = await loaded()
+    await ann.socket.drop()
+    for (let i = 1; i <= 5; i++) await room.write('notes', 'insert', { id: `x${i}` })
+    await ann.socket.accept()
+    await room.write('notes', 'insert', { id: 'live' }) // reaches the socket before its reply
+    await ann.socket.serve()
+    await ann.socket.deliver(1)
+    await ann.socket.drop()
+    await room.boot()
+    await ann.socket.dial()
+    await ann.socket.deliver(1) // the reply for `notes` alone
+    const write = ann.write('notes', 'insert', { id: 'after' })
+    await flush()
+    expect(write.outcome).toBeUndefined()
+    await settled(ann)
+    expect(write.outcome).toBe('resolved')
+  })
+
+  it('reloads a client whose first reply after the loss was cut short', async () => {
+    const { room, ann } = await loaded()
+    await room.write('mine', 'insert', { id: 'm1', owner: 'ann' })
+    await settled(ann)
+    await ann.socket.drop()
+    await room.boot()
+    await room.write('mine', 'insert', { id: 'm2', owner: 'ann' })
+    await ann.socket.dial()
+    await ann.socket.deliver(1) // the reply for `notes` alone
+    await ann.socket.drop()
+    await settled(ann)
+    expect(ann.ids('mine')).toEqual(['m2'])
+  })
+})
+
+describe('a room restored from a backup, its epoch with it', () => {
+  it('reloads a client past its newest entry, which then misses nothing the room writes', async () => {
+    const { room, ann } = await loaded()
+    await room.write('notes', 'insert', { id: 'kept' })
+    const restore = room.backup()
+    for (let i = 1; i <= 9; i++) await room.write('notes', 'insert', { id: `x${i}` })
+    await settled(ann)
+    await ann.socket.drop()
+    restore()
+    await settled(ann)
+    expect(ann.ids('notes')).toEqual(['kept', 'n0'])
+    await ann.socket.drop()
+    await settled(ann)
+    await ann.socket.drop()
+    // past the seq the client had reached before the restore
+    for (let i = 1; i <= 12; i++) await room.write('notes', 'insert', { id: `y${i}` })
+    await settled(ann)
+    expect(ann.ids('notes')).toHaveLength(14)
+  })
+})
+
 describe('an insert over a row the client holds', () => {
   it('replaces it, as the room did', async () => {
     const { room, ann } = await loaded()
@@ -564,13 +700,23 @@ async function runSchedule(seed: number, routed: boolean) {
         steps.push(`${uid} reopens ${channel}`)
         await client.reopen(channel)
       } else {
-        if (pick(3)) continue
-        steps.push(`${uid} resets`)
-        client.party.reset()
+        const what = pick(9)
+        if (what < 3) {
+          steps.push(`${uid} resets`)
+          client.party.reset()
+        } else if (what === 3) {
+          // a hibernated room can wake over an empty log with its sockets still open
+          const open = pick(2) === 0
+          steps.push(`the room loses its storage, sockets ${open ? 'open' : 'closed'}`)
+          if (!open) for (const c of clients) await c.socket.drop()
+          await room.boot()
+        }
       }
       const [broken] = clients.flatMap((c) => c.violations)
       if (broken) throw new Error(broken)
     }
+    // a room that lost its storage under open sockets tells them with the next frame
+    await room.write('notes', 'insert', { id: 'last' })
     for (const client of clients) await client.quiet()
     for (const client of clients) expect(client.check()).toEqual([])
   } catch (error) {

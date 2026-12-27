@@ -19,6 +19,9 @@ import { decodeRow } from './columns.ts'
 import {
   blobStmt,
   buildPlans,
+  canReplay,
+  compactStmt,
+  epochInsertStmt,
   readRowsStmts,
   replayFilter,
   resolveStructured,
@@ -26,6 +29,8 @@ import {
   snapshotBatch,
   snapshotPlans,
   structuredStmt,
+  EPOCH_READ,
+  WINDOW_READ,
   type BlobPlan,
   type Plan,
 } from './statements.ts'
@@ -53,6 +58,7 @@ export type SqliteAdapterOptions = {
 export class SqliteAdapter implements PersistenceAdapter {
   private plans: Map<string, Plan>
   private retention: number
+  private epochId?: string
 
   constructor(
     private engine: SqlEngine,
@@ -73,12 +79,19 @@ export class SqliteAdapter implements PersistenceAdapter {
          ops TEXT NOT NULL
        )`,
     )
+    const { sql, binds } = epochInsertStmt()
+    this.engine.exec(sql, ...binds)
+    this.epochId = JSON.parse(this.engine.exec(EPOCH_READ).one().ops as string)
     // create only the tables WE own (the blob store). Structured tables are yours.
     for (const plan of this.plans.values()) {
       if (plan.kind === 'blob') {
         this.engine.exec(`CREATE TABLE IF NOT EXISTS "${plan.name}" (k TEXT PRIMARY KEY, data TEXT NOT NULL)`)
       }
     }
+  }
+
+  epoch() {
+    return this.epochId
   }
 
   async write(batches: WriteBatch[]): Promise<SequencedBatch[]> {
@@ -97,7 +110,8 @@ export class SqliteAdapter implements PersistenceAdapter {
   // which is what lets replaySince decide cleanly whether a delta is still whole.
   private compact() {
     if (!this.retention) return
-    this.engine.exec(`DELETE FROM _oplog WHERE seq <= (SELECT MAX(seq) FROM _oplog) - ?`, this.retention)
+    const { sql, binds } = compactStmt(this.retention)
+    this.engine.exec(sql, ...binds)
   }
 
   // Apply one batch's ops to its table, write the resolved ops to the oplog, and
@@ -193,10 +207,7 @@ export class SqliteAdapter implements PersistenceAdapter {
   // drop rows; the caller must send a fresh snapshot instead. An empty array is a
   // real (complete) delta — the client missed nothing.
   async replaySince(since: number, channel?: string): Promise<SequencedBatch[] | null> {
-    const min = Number(this.engine.exec(`SELECT MIN(seq) AS m FROM _oplog`).one().m ?? 0)
-    // min > 0 means we've forgotten everything below `min`. The next seq the
-    // client needs is since+1; if that's already been compacted away, fall back.
-    if (min > 0 && since + 1 < min) return null
+    if (!canReplay(since, this.engine.exec(WINDOW_READ).one())) return null
     const only = replayFilter(this.plans, channel)
     return this.engine
       .exec(`SELECT seq, channel, ops FROM _oplog WHERE seq > ?${only.sql} ORDER BY seq`, since, ...only.binds)

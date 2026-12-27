@@ -106,7 +106,7 @@ describe('edge 1: a cursor ahead of the room (#83)', () => {
     expect(keysOf(party.db.todos)).toEqual(['a', 'b', 'c', 'd'])
   })
 
-  it.fails('reloads when the room restarted below the cursor', async () => {
+  it('reloads when the room restarted below the cursor', async () => {
     const { lb, party } = await connectedWithThreeRows()
     lb.drop()
     await lb.boot()
@@ -115,7 +115,7 @@ describe('edge 1: a cursor ahead of the room (#83)', () => {
     expect(keysOf(party.db.todos)).toEqual(['z'])
   })
 
-  it.fails('reloads when the restarted room has already written past the cursor', async () => {
+  it('reloads when the restarted room has already written past the cursor', async () => {
     const { lb, party } = await connectedWithThreeRows()
     lb.drop()
     await lb.boot()

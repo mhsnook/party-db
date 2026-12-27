@@ -56,14 +56,14 @@ describe('PartyDbCore — composed into a host that cannot subclass', () => {
     expect(ack.changed![0].ops[0].value).toMatchObject({ id: 'a', text: 'compose', done: false })
     expect(ack.accepted).toEqual([{ channel: 'todos', seq: broadcasts[0].seq }])
     // the frame the host broadcast is the same sequenced batch, unwrapped raw wire
-    expect(broadcasts).toEqual(ack.changed)
+    expect(broadcasts).toEqual(ack.changed!.map((b) => ({ ...b, epoch: ack.epoch })))
   })
 
   it('commit sequences and fans out a write the host itself authors', async () => {
     const { core, broadcasts } = await host()
     const sequenced = await core.commit(write('h', 'host-authored'))
     expect(sequenced[0].seq).toBeGreaterThan(0)
-    expect(broadcasts).toEqual(sequenced)
+    expect(broadcasts).toMatchObject(sequenced)
   })
 
   it('connect sends a fresh client the snapshot and a cursored client only the delta', async () => {

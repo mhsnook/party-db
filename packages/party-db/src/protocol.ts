@@ -27,6 +27,17 @@ export type WriteBatch<T extends object = Record<string, unknown>> = {
 // Hence not just `number`. See docs/unspecified.md → "seq is a commit-log cursor".
 export type Cursor = number | string
 
+// What a client sends as `since`: its cursor, and the epoch it was earned under. A room
+// whose storage was wiped counts its seqs from 1 again, so the same seq names a different
+// place in the new log (docs/architecture.md §8). A bare cursor carries no epoch.
+export const sinceFrom = (epoch: string | undefined, cursor: Cursor): Cursor => (epoch === undefined ? cursor : `${epoch}.${cursor}`)
+
+// The integer seq and epoch in a `since`, or null when it holds no seq we can use.
+export function parseSince(since: unknown): { epoch?: string; seq: number } | null {
+  const [, epoch, seq] = /^(?:(.*)\.)?(\d+)$/s.exec(String(since)) ?? []
+  return seq === undefined ? null : { epoch, seq: Number(seq) }
+}
+
 // What a batch becomes once the authority has accepted + ordered it. The ops
 // here are the *resolved* rows (post-commit: db defaults, generated columns),
 // which is what every consumer applies.
@@ -43,6 +54,9 @@ export type SequencedBatch<T extends object = Record<string, unknown>> = WriteBa
   // this batch answers the subscribe that carried the same `ref`. The fan-out carries
   // none, so a client can tell the two apart while it waits.
   ref?: number
+  // which life of the room's log `seq` counts in. On every frame, not only the first one
+  // of a socket: a hibernated room can wake over a new log with its sockets still open.
+  epoch?: string
 }
 
 // Reply to POST /write in controlled mode (the accept-and-ack).
@@ -57,6 +71,8 @@ export type WriteAck = {
   // optional: resolved rows, when the caller wants them without waiting for the
   // stream. Empty when client-minted ids win and there are no generated cols.
   changed?: SequencedBatch[]
+  // which life of the room's log those seqs count in (`SequencedBatch.epoch`)
+  epoch?: string
 }
 
 // Reply when the POST is rejected, so the mutating client gets the database's

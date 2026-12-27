@@ -14,7 +14,7 @@ function setup(oplogRetention?: number) {
   adapter.init()
   const post = (id: string) => adapter.write([{ channel: 'feed', ops: [{ type: 'insert', value: { id } }] }])
   const oplogSeqs = () =>
-    db.prepare(`SELECT seq FROM _oplog ORDER BY seq`).all().map((r: any) => r.seq)
+    db.prepare(`SELECT seq FROM _oplog WHERE seq > 0 ORDER BY seq`).all().map((r: any) => r.seq)
   return { adapter, db, post, oplogSeqs }
 }
 

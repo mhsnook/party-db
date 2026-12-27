@@ -2,7 +2,7 @@
 // in the URL, a real Durable Object answers them before the socket opens, and a redial
 // catches up from each collection's own cursor (docs/architecture.md §8).
 
-import { SELF } from 'cloudflare:test'
+import { env, runInDurableObject, SELF } from 'cloudflare:test'
 import { describe, it, expect, vi } from 'vitest'
 import { z } from 'zod'
 import { createPartyDb } from '../../src/client/party-db.ts'
@@ -95,6 +95,53 @@ describe('a load asked for in the connect', () => {
     await socket.dial()
     await vi.waitFor(() => expect(db.todos.size).toBe(55))
     expect(db.todos.has('a')).toBe(false)
+    expect(socket.frames.map((f) => f.reset)).toEqual([true])
+    socket.drop()
+  })
+
+  it('reloads when the room lost its storage, though the new log has passed the cursor', async () => {
+    const room = 'scopes-wiped'
+    await post(room, insert('a', 'one'))
+    const socket = dialing(room)
+    const { db } = createPartyDb(socket.transport, [todos])
+    const ready = db.todos.preload()
+    await socket.dial()
+    await ready
+    socket.drop()
+
+    const restarted = runInDurableObject(env.Main.get(env.Main.idFromName(room)), async (_room, state) => {
+      await state.storage.deleteAll()
+      state.abort('restart')
+    })
+    await expect(restarted).rejects.toThrow('restart')
+    for (const id of ['b', 'c', 'd']) await post(room, insert(id, 'new'))
+
+    await socket.dial()
+    await vi.waitFor(() => expect(ids(db.todos)).toEqual(['b', 'c', 'd']))
+    expect(socket.frames.map((f) => f.reset)).toEqual([true])
+    socket.drop()
+  })
+
+  it('reloads after the restore step in docs/architecture.md §8b', async () => {
+    const room = 'scopes-restored'
+    await post(room, insert('a', 'one'))
+    const socket = dialing(room)
+    const { db } = createPartyDb(socket.transport, [todos])
+    const ready = db.todos.preload()
+    await socket.dial()
+    await ready
+    socket.drop()
+
+    const restarted = runInDurableObject(env.Main.get(env.Main.idFromName(room)), async (_room, state) => {
+      state.storage.sql.exec('DELETE FROM _oplog WHERE seq = 0')
+      await state.storage.sync()
+      state.abort('restart')
+    })
+    await expect(restarted).rejects.toThrow('restart')
+    await post(room, insert('b', 'two'))
+
+    await socket.dial()
+    await vi.waitFor(() => expect(ids(db.todos)).toEqual(['a', 'b']))
     expect(socket.frames.map((f) => f.reset)).toEqual([true])
     socket.drop()
   })

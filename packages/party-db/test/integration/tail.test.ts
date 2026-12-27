@@ -45,7 +45,7 @@ describe('a `snapshot: false` collection tails from the moment it connects', () 
 
     const c = await connect(room)
     await c.waitFor(2)
-    expect(c.channel('events')).toEqual([{ channel: 'events', seq: 2, ops: [], ready: true, reset: true }])
+    expect(c.channel('events')).toEqual([{ channel: 'events', seq: 2, ops: [], ready: true, reset: true, epoch: expect.any(String) }])
     expect(ids(c.channel('todos'))).toEqual(['t1'])
 
     // live from here: the next event streams in like any fan-out
@@ -93,7 +93,7 @@ describe('a `snapshot: false` collection tails from the moment it connects', () 
 
     c.ws.send(JSON.stringify({ subscribe: 'events' }))
     await c.waitFor(3)
-    expect(c.channel('events').at(-1)).toEqual({ channel: 'events', seq: 1, ops: [], ready: true, reset: true })
+    expect(c.channel('events').at(-1)).toEqual({ channel: 'events', seq: 1, ops: [], ready: true, reset: true, epoch: expect.any(String) })
     c.ws.close()
   })
 })

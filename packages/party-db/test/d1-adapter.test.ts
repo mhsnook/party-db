@@ -131,7 +131,7 @@ describe('D1Adapter — result mapping (resolved rows + seq)', () => {
     ).rejects.toThrow(/update matched no row \(channel "todos", key "ghost"\)/)
     // the guard aborted the batch: no row, and no phantom op in the log
     expect(fake.rows(`SELECT COUNT(*) c FROM todos`)[0].c).toBe(0)
-    expect(fake.rows(`SELECT COUNT(*) c FROM _oplog`)[0].c).toBe(0)
+    expect(fake.rows(`SELECT COUNT(*) c FROM _oplog WHERE seq > 0`)[0].c).toBe(0)
   })
 
   it('rejects the whole POST when a later batch update misses', async () => {
@@ -143,7 +143,7 @@ describe('D1Adapter — result mapping (resolved rows + seq)', () => {
       ]),
     ).rejects.toThrow(MissedUpdateError)
     expect(fake.rows(`SELECT COUNT(*) c FROM todos`)[0].c).toBe(0)
-    expect(fake.rows(`SELECT COUNT(*) c FROM _oplog`)[0].c).toBe(0)
+    expect(fake.rows(`SELECT COUNT(*) c FROM _oplog WHERE seq > 0`)[0].c).toBe(0)
   })
 })
 
@@ -159,7 +159,7 @@ describe('D1Adapter — atomicity: the oplog rolls back with the data', () => {
     ).rejects.toThrow(/constraint failed/i)
     // 'b' never landed, and the oplog gained no rows — the log rolled back with the data
     expect(fake.rows(`SELECT id FROM todos ORDER BY id`).map((r) => r.id)).toEqual(['a'])
-    expect(fake.rows(`SELECT COUNT(*) c FROM _oplog`)[0].c).toBe(1) // only the first write's entry
+    expect(fake.rows(`SELECT COUNT(*) c FROM _oplog WHERE seq > 0`)[0].c).toBe(1) // only the first write's entry
   })
 })
 

@@ -17,6 +17,7 @@ function channel(sliceBy?: string) {
       send: (f) => link.open && (frames.push(f), true),
       nextRef: () => ++ref,
       compare: compareCursor,
+      since: (cursor) => cursor,
       latest: () => latest,
       settled: (seq) => (settled.push(seq), (latest = Math.max(latest ?? 0, seq as number))),
     },
