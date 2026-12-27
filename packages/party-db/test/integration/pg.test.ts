@@ -108,7 +108,7 @@ describe.skipIf(!PG_URL)('Postgres adapter, end-to-end through a Durable Object'
     const room = 'pg-atomic'
     // seed a row to collide with, in its own committed POST (seq 1)
     expect((await post(room, insert('dup', 'first'))).status).toBe(200)
-    expect(await countOf('_oplog')).toBe(1)
+    expect(await countOf('_oplog WHERE seq > 0')).toBe(1)
 
     // one POST, two batches: the second re-inserts the taken PK → the whole write
     // rolls back, data AND log.
@@ -123,7 +123,7 @@ describe.skipIf(!PG_URL)('Postgres adapter, end-to-end through a Durable Object'
 
     // 'ok' never landed; only the seed remains; the _oplog did not grow
     expect(await countOf('todos')).toBe(1)
-    expect(await countOf('_oplog')).toBe(1)
+    expect(await countOf('_oplog WHERE seq > 0')).toBe(1)
   })
 
   it('reconnect delta: ?since=N returns only batches after N, resolved rows intact', async () => {

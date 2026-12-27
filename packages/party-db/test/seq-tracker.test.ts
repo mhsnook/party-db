@@ -77,6 +77,20 @@ describe('SeqTracker.rejectAll', () => {
   })
 })
 
+describe('a write acknowledged in an epoch that has ended', () => {
+  it('settles on the next frame of its channel, or at once when one has arrived', async () => {
+    const t = new SeqTracker()
+    t.restarts({ epoch: 'old', seq: 1 })
+    t.observe('c', 1)
+    expect(t.restarts({ epoch: 'new', seq: 1 })).toBe(true)
+    const late = t.waitFor('c', 9, 20, 'old')
+    t.observe('c', 1)
+    await expect(late).resolves.toBeUndefined()
+    await expect(t.waitFor('c', 9, 20, 'old')).resolves.toBeUndefined()
+    await expect(t.waitFor('c', 9, 20, 'new')).rejects.toThrow(/timed out/)
+  })
+})
+
 describe('compareCursor + custom comparators', () => {
   it('default: numeric seqs compare numerically', () => {
     expect(compareCursor(2, 10)).toBeLessThan(0)

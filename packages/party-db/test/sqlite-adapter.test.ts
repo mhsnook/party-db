@@ -118,7 +118,7 @@ describe('SqliteAdapter — structured CRUD against typed columns', () => {
       ]),
     ).rejects.toThrow(MissedUpdateError)
     expect(db.prepare(`SELECT COUNT(*) c FROM todos`).get()).toEqual({ c: 0 }) // nothing created
-    expect(db.prepare(`SELECT COUNT(*) c FROM _oplog`).get()).toEqual({ c: 0 }) // and no phantom op logged
+    expect(db.prepare(`SELECT COUNT(*) c FROM _oplog WHERE seq > 0`).get()).toEqual({ c: 0 }) // and no phantom op logged
   })
 
   it('rolls the whole POST back when one of its updates matches no row', async () => {

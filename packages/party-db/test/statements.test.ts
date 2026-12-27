@@ -54,7 +54,7 @@ function embeddedOplog(batches: WriteBatch[]): unknown[] {
   adapter.init()
   for (const b of batches) void adapter.write([b])
   return db
-    .prepare(`SELECT ops FROM _oplog ORDER BY seq`)
+    .prepare(`SELECT ops FROM _oplog WHERE seq > 0 ORDER BY seq`)
     .all()
     .map((r: any) => JSON.parse(r.ops))
 }
@@ -75,7 +75,7 @@ function sqlOplog(batches: WriteBatch[]): unknown[] {
     db.prepare(sql).all(...(binds as any[]))
   }
   return db
-    .prepare(`SELECT ops FROM _oplog ORDER BY seq`)
+    .prepare(`SELECT ops FROM _oplog WHERE seq > 0 ORDER BY seq`)
     .all()
     .map((r: any) => JSON.parse(r.ops))
 }
@@ -155,7 +155,7 @@ describe('oplog-JSON parity: embedded decode vs SQL assembly', () => {
         { channel: 'todos', ops: [{ type: 'update', value: { id: 'ghost', done: true }, previousValue: { id: 'ghost' } }] },
       ]),
     ).rejects.toThrow(/update matched no row/)
-    expect(db.prepare(`SELECT COUNT(*) c FROM _oplog`).get()).toEqual({ c: 0 })
+    expect(db.prepare(`SELECT COUNT(*) c FROM _oplog WHERE seq > 0`).get()).toEqual({ c: 0 })
   })
 
   it('delete carries the sent value', () => {
@@ -195,7 +195,7 @@ describe('updateGuardStmt — the existence precondition an UPDATE cannot expres
   it('does nothing — and burns no seq — while the row exists', () => {
     const { db, run } = guard(true)
     run()
-    expect(db.prepare(`SELECT COUNT(*) c FROM _oplog`).get()).toEqual({ c: 0 })
+    expect(db.prepare(`SELECT COUNT(*) c FROM _oplog WHERE seq > 0`).get()).toEqual({ c: 0 })
   })
 
   it('violates _oplog.channel NOT NULL when the row does not exist', () => {

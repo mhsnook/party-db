@@ -59,24 +59,45 @@ export class Room {
 
   static async open(opts: { retention?: number; routed?: boolean; forwards?: boolean } = {}): Promise<Room> {
     const room = new Room(opts)
+    await room.boot()
+    rooms.set(room.host, room)
+    return room
+  }
+
+  // Start on empty storage. Again on a running room, it is a wipe: drop every socket first,
+  // as the restart would.
+  async boot(): Promise<void> {
     const { engine, db } = memoryEngine()
     db.exec(`CREATE TABLE comments (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, thread_id TEXT NOT NULL)`)
-    room.db = db
-    room.core = new PartyDbCore({
+    this.db = db
+    this.core = new PartyDbCore({
       collections: [...collections],
-      adapter: new SqliteAdapter(engine, [...collections], { oplogRetention: opts.retention ?? 0 }),
+      adapter: new SqliteAdapter(engine, [...collections], { oplogRetention: this.opts.retention ?? 0 }),
       broadcast: (message, audience) => {
         // every client here is signed in
-        for (const s of room.sockets) {
+        for (const s of this.sockets) {
           if (audience === 'all' || audience === 'authed' || (typeof audience === 'object' && 'uid' in audience && audience.uid === s.viewer.uid)) s.send(message)
         }
       },
       auth: () => (req) => ({ claims: { sub: req.headers.get('authorization')?.slice(7) ?? new URL(req.url).searchParams.get('token') } }),
-      ...(opts.routed === false ? {} : { connections: () => room.sockets }),
+      ...(this.opts.routed === false ? {} : { connections: () => this.sockets }),
     })
-    await room.core.init()
-    rooms.set(room.host, room)
-    return room
+    await this.core.init()
+    this.lastSeq.clear()
+  }
+
+  // Copy the storage. Calling the result puts it back, seqs included.
+  backup(): () => void {
+    const tables = (this.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as { name: string }[]).map(({ name }) => ({
+      name,
+      rows: this.db.prepare(`SELECT * FROM "${name}"`).all() as Record<string, string | number | null>[],
+    }))
+    return () => {
+      for (const { name, rows } of tables) {
+        this.db.exec(`DELETE FROM "${name}"`)
+        for (const row of rows) this.db.prepare(`INSERT INTO "${name}" VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row))
+      }
+    }
   }
 
   nextRev(): number {

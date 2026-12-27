@@ -109,7 +109,7 @@ describe('a sliced collection loads by subscription', () => {
     const s = await r.connect('s')
     s.frames.length = 0
     await r.frame(s, { subscribe: 'comments', slice: 'A' })
-    expect(s.frames).toEqual([{ channel: 'comments', seq: 2, ops: [{ type: 'insert', value: { id: 'c1', thread_id: 'A', body: 'c1' } }], ready: true, reset: true, slice: 'A' }])
+    expect(s.frames).toEqual([{ channel: 'comments', seq: 2, ops: [{ type: 'insert', value: { id: 'c1', thread_id: 'A', body: 'c1' } }], ready: true, reset: true, slice: 'A', epoch: expect.any(String) }])
   })
 
   it('answers a cursored subscribe with the slice delta, then a ready marker', async () => {
@@ -120,9 +120,10 @@ describe('a sliced collection loads by subscription', () => {
     const s = await r.connect('s')
     s.frames.length = 0
     await r.frame(s, { subscribe: 'comments', slice: 'A', since: 1 })
+    const epoch = expect.any(String)
     expect(s.frames).toEqual([
-      { channel: 'comments', seq: 3, ops: [{ type: 'insert', value: { id: 'c3', thread_id: 'A', body: 'c3' } }], slice: 'A' },
-      { channel: 'comments', seq: 3, ops: [], ready: true, slice: 'A' },
+      { channel: 'comments', seq: 3, ops: [{ type: 'insert', value: { id: 'c3', thread_id: 'A', body: 'c3' } }], slice: 'A', epoch },
+      { channel: 'comments', seq: 3, ops: [], ready: true, slice: 'A', epoch },
     ])
   })
 

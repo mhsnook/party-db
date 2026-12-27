@@ -360,7 +360,7 @@ Per room, as class fields on your `PartyDbServer` subclass:
 | Option | Default | What it does |
 | --- | --- | --- |
 | `collections` | `[]` | the collections this room serves |
-| `oplogRetention` | `10_000` | `_oplog` rows kept per room; a client whose cursor is older gets a fresh snapshot. `0` keeps everything |
+| `oplogRetention` | `10_000` | `_oplog` rows kept per room; a client whose cursor is older gets a fresh snapshot. `0` keeps everything. If you restore a backup, [give the room a new epoch](docs/architecture.md#8b-a-log-that-starts-over-gets-a-new-epoch) |
 | `maxWriteBytes` | 1 MiB | a larger `POST /write` body is rejected 413. `0` disables the check |
 | `maxWriteOps` | `1_000` | a POST with more ops across all batches is rejected 413. `0` disables the check |
 | `auth` | none | resolves the writer's verified identity from the request; set, an anonymous write is rejected 401 |

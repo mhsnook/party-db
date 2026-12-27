@@ -153,8 +153,8 @@ describe('makePersist', () => {
     })
 
     expect(waitForSeq).toHaveBeenCalledTimes(2)
-    expect(waitForSeq).toHaveBeenCalledWith('todos', 7)
-    expect(waitForSeq).toHaveBeenCalledWith('lists', 8)
+    expect(waitForSeq).toHaveBeenCalledWith('todos', 7, undefined)
+    expect(waitForSeq).toHaveBeenCalledWith('lists', 8, undefined)
   })
 })
 
@@ -193,8 +193,8 @@ describe('makePersist rejection paths (what makes TanStack roll back)', () => {
     ).rejects.toBe(error)
     // Promise.all semantics: both waits were issued before the first rejection won
     expect(waitForSeq).toHaveBeenCalledTimes(2)
-    expect(waitForSeq).toHaveBeenCalledWith('todos', 7)
-    expect(waitForSeq).toHaveBeenCalledWith('lists', 8)
+    expect(waitForSeq).toHaveBeenCalledWith('todos', 7, undefined)
+    expect(waitForSeq).toHaveBeenCalledWith('lists', 8, undefined)
   })
 
   it('awaits every accepted seq even when the transaction also carries unmanaged mutations', async () => {
@@ -217,7 +217,7 @@ describe('makePersist rejection paths (what makes TanStack roll back)', () => {
 
     expect((send.mock.calls[0][0] as WriteBatch[]).map((b) => b.channel)).toEqual(['todos', 'lists'])
     expect(waitForSeq).toHaveBeenCalledTimes(2)
-    expect(waitForSeq).toHaveBeenCalledWith('todos', 3)
-    expect(waitForSeq).toHaveBeenCalledWith('lists', 4)
+    expect(waitForSeq).toHaveBeenCalledWith('todos', 3, undefined)
+    expect(waitForSeq).toHaveBeenCalledWith('lists', 4, undefined)
   })
 })

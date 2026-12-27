@@ -42,8 +42,17 @@ clients receive: a column your schema does not list is no longer sent.
   - A synced insert reaches the collection as an upsert, so a row that arrives twice can't
     throw TanStack's duplicate-key error. A synced row replaces the one held, whole: each
     collection's `rowUpdateMode` is now `full`.
-  - After a room's storage is wiped or restored, `reset()` no longer clears the old rows of
-    a `'public'` collection (#83). Reload the page, or build a new client.
+- **Fixed: a client reloads when the room's storage was wiped or restored (#83).** It used
+  to keep rows that no longer existed, and could miss new ones. The `_oplog` now has a
+  reserved row at `seq` 0 with an id for the log. Existing rooms get it when they next
+  start, and no client reloads for that. What to know:
+  - After you restore a backup, run `DELETE FROM _oplog WHERE seq = 0` and restart the
+    rooms (`docs/architecture.md` §8b). Without it, a client that was away while the
+    restored room passed its old place can still keep old rows.
+  - If your own code reads the `_oplog`, leave `seq` 0 out.
+  - A `PersistenceAdapter` of your own keeps working, and can implement `epoch()` to get
+    this. If you pass `since()` to a server of your own, it can now be a string,
+    `<id>.<seq>`.
 - **Fixed: a slice that reloaded while a delete was unconfirmed could bring the row back.**
 - **`Transport.subscribe` may be handed `subscribes` beside `since`.** A transport of your
   own can ignore it. `since` is then undefined until every collection has loaded, so a drop

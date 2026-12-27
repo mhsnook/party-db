@@ -14,11 +14,13 @@ import {
   isUpFrame,
   isWritableOp,
   parseFrame,
+  parseSince,
   PROTO_PARAM,
   PROTO_VALUE,
   SUBSCRIBE_PARAM,
   idOf,
   subscriptionKey,
+  type Cursor,
   type SequencedBatch,
   type SubscribeFrame,
   type WriteAck,
@@ -127,6 +129,8 @@ export class PartyDbCore {
   private collections: PartyCollection<any>[]
   private broadcast: (message: string, audience: Audience) => void
   private access: Map<string, CollectionAccess>
+  // which life of the log this room's seqs count in, read at `init`
+  private epoch?: string
   // fixed by the declarations: does a connecting socket need a resolved identity?
   private readsNeedIdentity: boolean
   // the roles some read rule names; a viewer's other roles are never pinned
@@ -198,6 +202,7 @@ export class PartyDbCore {
   async init(): Promise<void> {
     this.checkAccessConfig()
     await this.adapter.init()
+    this.epoch = await this.adapter.epoch?.()
     // Latch check, at boot, not on the first anonymous request: if you've opened
     // anonymous writes with `anonRole`, prove the role is real and safe now — it
     // exists, this connection can assume it, and it does NOT bypass RLS. A throw
@@ -284,7 +289,7 @@ export class PartyDbCore {
   private sendVisible(send: (message: string) => void, batches: SequencedBatch[], viewer: Viewer): void {
     for (const batch of batches) {
       const visible = this.visible(batch, viewer)
-      if (visible) send(JSON.stringify(visible))
+      if (visible) send(JSON.stringify({ ...visible, epoch: this.epoch }))
     }
   }
 
@@ -314,7 +319,7 @@ export class PartyDbCore {
       if (subscribes) {
         await this.answer(send, subscribes.filter((f) => this.channels.has(f.subscribe) && !this.sliceBy.has(f.subscribe)), who)
       } else {
-        const cursor = cursorParam(params.get('since'))
+        const cursor = this.seqOf(params.get('since'))
         const delta = cursor === null ? null : await this.adapter.replaySince(cursor)
         const batches = delta ?? (await this.adapter.snapshot())
         this.sendVisible(send, batches.filter((b) => !this.sliceBy.has(b.channel)), who)
@@ -364,7 +369,7 @@ export class PartyDbCore {
   // on D1 and Postgres each is a round trip that the whole room waits on.
   private async answer(send: (message: string) => void, frames: SubscribeFrame[], viewer: Viewer): Promise<void> {
     const only = frames.length === 1 ? frames[0]!.subscribe : undefined
-    const wants = frames.map((frame) => ({ frame, since: frame.since === undefined ? null : cursorParam(String(frame.since)) }))
+    const wants = frames.map((frame) => ({ frame, since: this.seqOf(frame.since) }))
     // One replay from the oldest cursor the `_oplog` still covers serves every newer one.
     // Usually that is the first tried; past it, halve the rest, so a connect with many
     // cursors can't hold the queue for a read each.
@@ -376,9 +381,14 @@ export class PartyDbCore {
       if (found) [delta, from, high] = [found, cursors[at]!, at]
       else low = at + 1
     }
+    // That replay does not vouch for a cursor past its last entry: the log may have been
+    // restored to before it.
+    const highest = cursors.at(-1) ?? 0
+    const last = Number(delta?.at(-1)?.seq ?? from)
+    const upTo = highest > last && !(delta && (await this.adapter.replaySince(highest, only))) ? last : highest
     const snapshots: SubscribeFrame[] = []
     for (const { frame, since } of wants) {
-      if (!delta || since === null || since < from) {
+      if (!delta || since === null || since < from || since > upTo) {
         snapshots.push(frame)
         continue
       }
@@ -395,6 +405,14 @@ export class PartyDbCore {
       read.set(frame.subscribe, batches)
       this.sendVisible(send, this.replyTo(frame, batches), viewer)
     }
+  }
+
+  // The seq a client asks to replay from, or null for a snapshot: it sent none, or
+  // garbage, or a cursor from another life of the log. One that names no epoch is taken
+  // at its word, since a client we didn't write may send one.
+  private seqOf(since: Cursor | null | undefined): number | null {
+    const parsed = parseSince(since)
+    return parsed && (parsed.epoch === undefined || parsed.epoch === this.epoch) ? parsed.seq : null
   }
 
   // The part of `batches` that answers one subscribe, marked with its slice and `ref`.
@@ -559,6 +577,7 @@ export class PartyDbCore {
     const ack: WriteAck = {
       accepted: readable.map((b) => ({ channel: b.channel, seq: b.seq })),
       changed: readable,
+      epoch: this.epoch,
     }
     return Response.json(ack)
   }
@@ -635,7 +654,8 @@ export class PartyDbCore {
 
   // Send one committed batch to the sockets allowed to read it: everyone for a
   // public collection (one serialization, §9's fast path), otherwise per audience.
-  private fanOut(batch: SequencedBatch): void {
+  private fanOut(committed: SequencedBatch): void {
+    const batch = { ...committed, epoch: this.epoch }
     const access = this.access.get(batch.channel)
     if (!access) return this.broadcast(JSON.stringify(batch), 'all')
     const column = this.sliceBy.get(batch.channel)
@@ -698,15 +718,6 @@ function subscribesParam(raw: string | null): SubscribeFrame[] | null {
   } catch {
     return null
   }
-}
-
-// Parse the `?since` query param into a usable cursor. null → snapshot: missing,
-// or garbage (NaN, negative, non-integer) that we won't turn into a `seq > NaN`
-// query that silently returns nothing.
-function cursorParam(raw: string | null): number | null {
-  if (raw === null) return null
-  const n = Number(raw)
-  return Number.isInteger(n) && n >= 0 ? n : null
 }
 
 function messageOf(e: unknown): string {

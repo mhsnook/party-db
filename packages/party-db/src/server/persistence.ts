@@ -62,6 +62,12 @@ export interface PersistenceAdapter {
   // schema-less collections). It does NOT create your tables.
   init(): void | Promise<void>
 
+  // Optional: an id for this life of the log, read once after `init`. It must stay the
+  // same for as long as the seqs keep counting up, and change when they start over: a
+  // client whose cursor carries another id gets a snapshot. Without it, a client that
+  // was away while the log was wiped can be sent a delta over rows that no longer exist.
+  epoch?(): string | undefined | Promise<string | undefined>
+
   // Apply the WHOLE POST body in one transaction — all batches, all-or-nothing,
   // in the order given (the database judges; we don't re-derive ordering). Each
   // returned batch carries its assigned `seq` and its ops REPLACED by the
@@ -85,7 +91,8 @@ export interface PersistenceAdapter {
 
   // The delta a reconnecting client missed — oplog entries after `since`, in
   // order. Returns `null` when `since` predates what's still retained (compacted
-  // away), so the caller must send a fresh snapshot instead of a gappy delta. An
+  // away), or is past the newest entry (the log was wiped or restored), so the
+  // caller must send a fresh snapshot instead of a gappy delta. An
   // empty array is a complete delta (the client missed nothing). `channel` narrows
   // it like `snapshot`'s: with none, leave out the `sliceBy` collections; with
   // one, only that one. Ignoring it is safe but wasteful, as with `snapshot`.

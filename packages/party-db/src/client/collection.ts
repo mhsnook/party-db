@@ -75,7 +75,7 @@ export function makePersist(
     const batches: WriteBatch[] = [...byChannel].map(([channel, ops]) => ({ channel, ops }))
     if (!batches.length) return
     const ack = await client.send(batches)
-    await Promise.all(ack.accepted.map((a) => client.waitForSeq(a.channel, a.seq)))
+    await Promise.all(ack.accepted.map((a) => client.waitForSeq(a.channel, a.seq, ack.epoch)))
   }
 }
 

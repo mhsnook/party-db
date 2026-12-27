@@ -9,7 +9,7 @@ import { sliceTargets } from './slices.ts'
 import { SeqTracker, compareCursor, type CursorCompare } from './seq-tracker.ts'
 import { PendingWrites } from './pending-writes.ts'
 import { ClosedError, DroppedError, type AuthError } from './errors.ts'
-import { CLOSE_IDENTITY_CHANGED, isSequencedBatch } from '../protocol.ts'
+import { CLOSE_IDENTITY_CHANGED, isSequencedBatch, sinceFrom } from '../protocol.ts'
 import type { Cursor, SequencedBatch, SubscribeFrame, UpFrame, WriteAck, WriteBatch } from '../protocol.ts'
 
 // A transport is just "a stream coming down" + "a way to push writes up".
@@ -83,7 +83,7 @@ const DEFAULT_SETTLE_TIMEOUT_MS = 30_000
 
 // The room keeps each socket's URL in its 16 KiB hibernation slot, beside the slices the
 // socket watches (`MAX_SLOT_BYTES`). This holds about 25 collections.
-const MAX_SUBSCRIBES_LENGTH = 2_048
+const MAX_SUBSCRIBES_LENGTH = 2_560
 
 // Counted for the page, not per client: two clients on one transport see each other's
 // replies.
@@ -137,6 +137,7 @@ export class SyncClient {
       send: (frame) => this.sendFrame(frame),
       nextRef: () => ++refs,
       compare: this.compare,
+      since: (cursor) => sinceFrom(this.tracker.epoch, cursor),
       latest: () => this.tracker.roomHigh(),
     }
     this.asks = !!(transport.sendFrame && transport.isOpen && transport.onOpen)
@@ -196,7 +197,7 @@ export class SyncClient {
     if (whole) lowest = undefined
     if (lowest !== undefined) for (const scopes of this.unsliced()) scopes.rewind(lowest)
     this.dialed = lowest === undefined ? 'whole' : 'since'
-    return lowest
+    return lowest === undefined ? undefined : sinceFrom(this.tracker.epoch, lowest)
   }
 
   private unsliced(): ChannelScopes[] {
@@ -214,6 +215,11 @@ export class SyncClient {
     // a transport we don't own can hand us a frame with no channel: it would
     // buffer under `undefined` forever, so drop it.
     if (!isSequencedBatch(batch) || this.waitingForOpen) return
+    if (this.tracker.restarts(batch)) {
+      // a room that pushes every channel at connect is already sending them all
+      const pushing = batch.reset && batch.ref === undefined
+      for (const scopes of this.scopes.values()) scopes.restart(!pushing)
+    }
     // Not on a reset: a room that pushes every channel at connect sends one per
     // channel, all at the same seq, and the ones after this may never arrive.
     if (!batch.reset) for (const scopes of this.scopes.values()) scopes.advance(batch.seq)
@@ -358,9 +364,9 @@ export class SyncClient {
   // settlement signal: a write handler awaits this so the optimistic overlay
   // survives the ack->stream gap, then drops cleanly onto the synced row. Rejects
   // if it doesn't settle within the configured timeout (so the mutation can't hang).
-  waitForSeq(channel: string, seq: Cursor): Promise<void> {
+  waitForSeq(channel: string, seq: Cursor, epoch?: string): Promise<void> {
     if (!this.transport) return Promise.reject(new ClosedError())
-    return this.tracker.waitFor(channel, seq, this.settleTimeoutMs)
+    return this.tracker.waitFor(channel, seq, this.settleTimeoutMs, epoch)
   }
 
   // Start over under the identity the transport dials as next: hang up, replace every

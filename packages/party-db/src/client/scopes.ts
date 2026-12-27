@@ -38,6 +38,8 @@ export type ScopeLink = {
   // a number no earlier subscribe on this page carried
   nextRef: () => number
   compare: CursorCompare
+  // the `since` to send for a cursor
+  since: (cursor: Cursor) => Cursor
   // the highest seq any channel has applied
   latest: () => Cursor | undefined
   // every op of this channel up to `seq` that this client wants has been applied
@@ -189,6 +191,18 @@ export class ChannelScopes {
     }
   }
 
+  // The room's seqs started over, so no cursor names a place in its log, and rows loaded
+  // from the old one may be gone. A scope already waiting for a reply gets a snapshot; ask
+  // again for the others.
+  restart(ask: boolean): void {
+    this.released.clear()
+    this.owed = undefined
+    for (const scope of this.scopes.values()) {
+      scope.cursor = undefined
+      if (ask && scope.ask === undefined) this.ask(scope)
+    }
+  }
+
   // ---- slices, driven by live queries ----
 
   acquire(targets: SliceTarget[]): true | Promise<void> {
@@ -254,7 +268,7 @@ export class ChannelScopes {
     return {
       subscribe: this.channel,
       ...(scope.target === null ? {} : { slice: scope.target }),
-      ...(scope.cursor === undefined ? {} : { since: scope.cursor }),
+      ...(scope.cursor === undefined ? {} : { since: this.link.since(scope.cursor) }),
       ref: scope.ask,
     }
   }

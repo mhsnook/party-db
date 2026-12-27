@@ -105,6 +105,35 @@ export function replayFilter(plans: Map<string, Plan>, channel?: string): Statem
   return { sql: ` AND channel NOT IN (${sliced.map(() => '?').join(', ')})`, binds: sliced }
 }
 
+// The epoch: a random id for one life of the `_oplog`, kept in the log itself at seq 0,
+// which no write is ever given. A wiped log gets a new one at the next boot. Every other
+// statement on the log must leave that row out: read as an entry, it would put the
+// window's floor at 0, and a compaction that took it would reload every client.
+const EPOCH_SEQ = 0
+export const epochInsertStmt = (): Statement => ({
+  sql: `INSERT INTO _oplog (seq, channel, ops) VALUES (${EPOCH_SEQ}, '_epoch', ?) ON CONFLICT DO NOTHING`,
+  binds: [JSON.stringify(crypto.randomUUID().slice(0, 8))],
+})
+export const EPOCH_READ = `SELECT ops FROM _oplog WHERE seq = ${EPOCH_SEQ}`
+
+// Trim the log to its newest `retention` seqs.
+export const compactStmt = (retention: number): Statement => ({
+  sql: `DELETE FROM _oplog WHERE seq > ${EPOCH_SEQ} AND seq <= (SELECT MAX(seq) FROM _oplog) - ?`,
+  binds: [retention],
+})
+
+// The oldest and newest seq the log holds. Two subqueries, because SQLite walks the whole
+// table for a MIN and a MAX in one select, and D1 bills each row.
+export const WINDOW_READ = `SELECT (SELECT MIN(seq) FROM _oplog WHERE seq > ${EPOCH_SEQ}) AS oldest, (SELECT MAX(seq) FROM _oplog) AS newest`
+
+// Whether the log can replay everything after `since`. Not when the next entry was
+// compacted away, and not when `since` is past the newest one: the log has been wiped or
+// restored since that cursor was earned.
+export function canReplay(since: number, window: { oldest?: unknown; newest?: unknown } | undefined): boolean {
+  const oldest = Number(window?.oldest ?? 0)
+  return since <= Number(window?.newest ?? 0) && !(oldest > 0 && since + 1 < oldest)
+}
+
 export type Statement = { sql: string; binds: unknown[] }
 
 // CRUD against your real columns for one structured op. `insert`/`update`/`delete`

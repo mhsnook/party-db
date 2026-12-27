@@ -57,7 +57,7 @@ const countOf = async (table: string) => {
     return 0
   }
 }
-const oplogCount = () => countOf('_oplog')
+const oplogCount = () => countOf('_oplog WHERE seq > 0')
 const todoCount = () => countOf('todos')
 
 describe('D1 round-trip: insert → ack → broadcast → resolved row', () => {

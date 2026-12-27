@@ -25,6 +25,9 @@ import { MissedUpdateError, type PersistenceAdapter } from './persistence.ts'
 import { decodeRow } from './columns.ts'
 import {
   buildPlans,
+  canReplay,
+  compactStmt,
+  epochInsertStmt,
   oplogInsertStmt,
   readRowsStmts,
   replayFilter,
@@ -35,6 +38,8 @@ import {
   structuredStmt,
   updateGuardStmt,
   MISSED_UPDATE_GUARD_ERROR,
+  EPOCH_READ,
+  WINDOW_READ,
   type Plan,
   type StructuredPlan,
 } from './statements.ts'
@@ -48,6 +53,7 @@ export type D1AdapterOptions = {
 export class D1Adapter implements PersistenceAdapter {
   private plans: Map<string, Plan>
   private retention: number
+  private epochId?: string
 
   constructor(
     private d1: D1Database,
@@ -74,6 +80,13 @@ export class D1Adapter implements PersistenceAdapter {
     // `channel TEXT NOT NULL` is what `updateGuardStmt` violates to abort a batch.
     // Relaxing it turns every missed update back into a phantom `_oplog` row.
     await this.d1.exec(`CREATE TABLE IF NOT EXISTS _oplog (seq INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, ops TEXT NOT NULL)`)
+    const { sql, binds } = epochInsertStmt()
+    const [, read] = await this.d1.batch<{ ops: string }>([this.d1.prepare(sql).bind(...binds), this.d1.prepare(EPOCH_READ)])
+    this.epochId = JSON.parse(read!.results[0]!.ops)
+  }
+
+  epoch() {
+    return this.epochId
   }
 
   async write(batches: WriteBatch[]): Promise<SequencedBatch[]> {
@@ -115,9 +128,8 @@ export class D1Adapter implements PersistenceAdapter {
     }
 
     if (this.retention) {
-      stmts.push(
-        this.d1.prepare(`DELETE FROM _oplog WHERE seq <= (SELECT MAX(seq) FROM _oplog) - ?`).bind(this.retention),
-      )
+      const { sql, binds } = compactStmt(this.retention)
+      stmts.push(this.d1.prepare(sql).bind(...binds))
     }
 
     // one atomic commit for the entire POST — data, log, seqs. A constraint
@@ -180,13 +192,9 @@ export class D1Adapter implements PersistenceAdapter {
   }
 
   async replaySince(since: number, channel?: string): Promise<SequencedBatch[] | null> {
-    // same two-query shape as the embedded adapter, over D1. min > 0 means we've
-    // compacted everything below it; if the client's next-needed seq (since+1) has
-    // been pruned, return null so the caller sends a fresh snapshot, not a gappy
-    // delta. An empty array is a complete delta.
-    const minRes = await this.d1.prepare(`SELECT MIN(seq) AS m FROM _oplog`).all<{ m: number | null }>()
-    const min = Number(minRes.results[0]?.m ?? 0)
-    if (min > 0 && since + 1 < min) return null
+    // same two-query shape as the embedded adapter, over D1.
+    const window = await this.d1.prepare(WINDOW_READ).all<{ oldest: number | null; newest: number | null }>()
+    if (!canReplay(since, window.results[0])) return null
     const only = replayFilter(this.plans, channel)
     const res = await this.d1
       .prepare(`SELECT seq, channel, ops FROM _oplog WHERE seq > ?${only.sql} ORDER BY seq`)

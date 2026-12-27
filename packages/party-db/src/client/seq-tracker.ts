@@ -8,7 +8,7 @@
 // The comparator is injectable: numeric DO seqs are the default; a v2 Postgres LSN
 // (string) is "swap the comparator," nothing else.
 
-import type { Cursor } from '../protocol.ts'
+import type { Cursor, SequencedBatch } from '../protocol.ts'
 
 export type CursorCompare = (a: Cursor, b: Cursor) => number
 
@@ -27,6 +27,10 @@ type Waiter = {
   seq: Cursor
   resolve: () => void
   reject: (e: Error) => void
+  // which life of the room's log `seq` counts in, when the ack said
+  epoch?: string
+  // the room has moved on from that life, so no mark will ever compare with `seq`
+  outdated?: boolean
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -34,6 +38,8 @@ export class SeqTracker {
   private highest = new Map<string, Cursor>()
   private room?: Cursor
   private waiters = new Set<Waiter>()
+  epoch?: string
+  private ended = new Set<string>()
 
   constructor(private compare: CursorCompare = compareCursor) {}
 
@@ -56,7 +62,7 @@ export class SeqTracker {
     if (this.room === undefined || this.compare(seq, this.room) > 0) this.room = seq
     const mark = this.highest.get(channel) as Cursor
     for (const w of this.waiters) {
-      if (w.channel === channel && this.compare(mark, w.seq) >= 0) this.settle(w)
+      if (w.channel === channel && (w.outdated || (this.current(w.epoch) && this.compare(mark, w.seq) >= 0))) this.settle(w)
     }
   }
 
@@ -65,11 +71,12 @@ export class SeqTracker {
   // instead of hanging forever. (§7: we wait on the stream, not the bare ack, so the
   // overlay doesn't flicker; reconnect's `?since` is the real re-delivery path, which
   // is why a timeout here is safe — a committed write still arrives on reconnect.)
-  waitFor(channel: string, seq: Cursor, timeoutMs?: number): Promise<void> {
+  waitFor(channel: string, seq: Cursor, timeoutMs?: number, epoch?: string): Promise<void> {
     const mark = this.highest.get(channel)
-    if (mark !== undefined && this.compare(mark, seq) >= 0) return Promise.resolve()
+    const outdated = epoch !== undefined && this.ended.has(epoch)
+    if (mark !== undefined && (outdated || (this.current(epoch) && this.compare(mark, seq) >= 0))) return Promise.resolve()
     return new Promise<void>((resolve, reject) => {
-      const w: Waiter = { channel, seq, resolve, reject }
+      const w: Waiter = { channel, seq, epoch, outdated, resolve, reject }
       if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
         w.timer = setTimeout(() => {
           this.waiters.delete(w)
@@ -97,6 +104,33 @@ export class SeqTracker {
       w.reject(error)
     }
     this.waiters.clear()
+  }
+
+  // Whether the room's seqs started over before this frame: it names another epoch, or it
+  // is a snapshot from before a seq we have seen, as after a restored backup. Every mark is
+  // then forgotten. A write acknowledged in an epoch that ended settles on its channel's
+  // next frame: a snapshot, which shows that the row is gone.
+  restarts({ epoch, seq, reset }: Partial<SequencedBatch> & { seq: Cursor }): boolean {
+    if (epoch === undefined) return false
+    const entered = epoch !== this.epoch
+    const restarted = entered ? this.epoch !== undefined : !!reset && this.room !== undefined && this.compare(seq, this.room) < 0
+    if (entered) {
+      if (this.epoch !== undefined) this.ended.add(this.epoch)
+      this.ended.delete(epoch)
+      this.epoch = epoch
+      for (const w of this.waiters) w.outdated = !this.current(w.epoch)
+    }
+    if (restarted) {
+      this.highest.clear()
+      this.room = undefined
+    }
+    return restarted
+  }
+
+  // Whether a seq from `epoch` compares with our marks. One that doesn't is usually from a
+  // room that restarted before our socket caught up, so its frames are still to come.
+  private current(epoch: string | undefined): boolean {
+    return epoch === undefined || this.epoch === undefined || epoch === this.epoch
   }
 
   // Start over: reject every waiter and forget every mark.
