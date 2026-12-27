@@ -7,7 +7,7 @@ import { wireCollections, type DbOf, type PartyCollectionConfig } from './collec
 import { guardUnload } from './guard-unload.ts'
 import { claimKeepalive } from './keepalive.ts'
 import { WriteError, TransportError, AuthError, toWriteReject } from './errors.ts'
-import { isSequencedBatch, parseFrame, PROTO_PARAM, PROTO_VALUE, type Cursor } from '../protocol.ts'
+import { isSequencedBatch, parseFrame, PROTO_PARAM, PROTO_VALUE, SUBSCRIBE_PARAM } from '../protocol.ts'
 
 // WebSocket close code the server uses when a room-aware auth check rejects the
 // connection (docs/auth.md §2). Unlike 1006 (network) / 1011 (server) / normal,
@@ -31,8 +31,8 @@ export function partyTransport(opts: {
 }): Transport {
   const party = opts.party ?? 'main'
   const tokenOf = () => (typeof opts.token === 'function' ? opts.token() : opts.token)
-  // the SyncClient's cursor, handed over in `subscribe`
-  let since: (() => Cursor | undefined) | undefined
+  // how far each SyncClient on this transport has got, handed over in `subscribe`
+  const resumes = new Set<NonNullable<Parameters<Transport['subscribe']>[1]>>()
   // consumers waiting to hear that the down path was auth-rejected (1008). We
   // fan out to a set so an app can register a handler without racing construction.
   const authListeners = new Set<(error: AuthError) => void>()
@@ -46,9 +46,14 @@ export function partyTransport(opts: {
     // party-db requests (docs/architecture.md §15); a PartyDbServer ignores it.
     query: () => {
       const token = tokenOf()
-      const cursor = since?.()
+      const asked = [...resumes].map((r) => r.subscribes?.())
+      const subscribes = asked.length && asked.every((frames) => frames !== undefined) ? asked.flat() : undefined
+      // one cursor can't speak for two clients, so then the room sends everything
+      const cursors = subscribes ? [] : [...resumes].map((r) => r.since?.())
+      const cursor = cursors.length === 1 ? cursors[0] : undefined
       return {
         [PROTO_PARAM]: PROTO_VALUE,
+        ...(subscribes ? { [SUBSCRIBE_PARAM]: JSON.stringify(subscribes) } : {}),
         ...(cursor === undefined ? {} : { since: String(cursor) }),
         ...(token ? { token } : {}),
       }
@@ -74,11 +79,11 @@ export function partyTransport(opts: {
         const batch = parseFrame(e.data, isSequencedBatch)
         if (batch) onBatch(batch)
       }
-      if (opts?.since) since = opts.since
+      if (opts) resumes.add(opts)
       socket.addEventListener('message', handler)
       return () => {
         socket.removeEventListener('message', handler)
-        if (since === opts?.since) since = undefined
+        if (opts) resumes.delete(opts)
       }
     },
     async send(batches) {

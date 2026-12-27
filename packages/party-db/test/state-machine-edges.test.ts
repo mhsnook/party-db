@@ -145,7 +145,7 @@ describe('edge 2: a public snapshot: false collection across a gap (#79)', () =>
     expect(keysOf(party.db.feed)).toEqual(['f1', 'f2'])
   })
 
-  it.fails('does not keep a row the gap deleted after a stale-cursor reconnect', async () => {
+  it('does not keep a row the gap deleted after a stale-cursor reconnect', async () => {
     const { lb, party } = await tailing(2)
     lb.drop()
     await lb.write(remove('feed', 'f1'))
@@ -155,7 +155,7 @@ describe('edge 2: a public snapshot: false collection across a gap (#79)', () =>
     expect(keysOf(party.db.feed)).not.toContain('f1')
   })
 
-  it.fails('receives a row written while a reset was redialing', async () => {
+  it('receives a row written while a reset was redialing', async () => {
     const { lb, party } = await tailing()
     party.reset()
     await lb.write(insert('feed', 'f2'))

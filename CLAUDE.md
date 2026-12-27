@@ -49,13 +49,16 @@ Every seam a write crosses, in order. Grep the named symbol to land in the right
 7. **`SyncClient.waitForSeq`** resolves once that `seq` arrives back down the stream, so the
    optimistic overlay drops onto the synced row without a flicker.
 
-The read path is the same pipe backwards. On connect the client sends `?since=<seq>` and
-`PartyDbServer.onConnect` replays the `_oplog` delta; with no cursor, or a cursor older than
-retention, the server sends a full snapshot marked `reset: true` instead. A collection that
-registers a SECOND time (TanStack GC dropped the first one) asks for that channel's snapshot
-with a `{ subscribe }` frame on the socket — `PartyDbCore.handleMessage`, §8a. A `sliceBy`
-collection sends nothing at connect: its live queries' `where` become `{ subscribe, slice,
-since }` frames, and the room routes each write to that slice's watchers (§18).
+The read path is the same pipe backwards, one **scope** at a time: a whole channel, or one
+slice of it. Each scope has its own cursor (`ChannelScopes`) and loads with one
+`{ subscribe, slice?, since?, ref }`. The room answers with the `_oplog` delta after `since` and a
+`ready` marker; with no cursor, or one older than retention, it sends a snapshot marked
+`reset: true` instead (§8). Unsliced channels put their subscribes in the connect URL, and
+`PartyDbCore.connect` answers them. A collection that registers a SECOND time (TanStack GC
+dropped the first one) sends its subscribe on the socket — `PartyDbCore.handleMessage`, §8a. So
+does a `sliceBy` collection, whose live queries' `where` name the slices, and the room routes
+each write to that slice's watchers (§18). A connect with no subscribes in its URL, from a
+custom transport, gets every unsliced channel from its one `?since`.
 
 Vocabulary, used exactly this way everywhere:
 
@@ -91,6 +94,11 @@ Vocabulary, used exactly this way everywhere:
   carrying the `sliceBy` column is a 400. A socket whose saved subscriptions are missing gets
   every sliced channel whole, and the client drops rows for slices it didn't ask for. Missing
   a row is the bug; an extra row is bandwidth (`docs/architecture.md` §18).
+- **A scope's cursor is a lower bound, and moves only once the room has answered it.** A
+  socket gets the fan-out before its subscribes are answered. While a scope catches up from
+  its cursor, a live op for it is left out, because the reply carries it again; counting its
+  seq would hide the older ops the scope is missing. Every apply is an upsert
+  (`docs/architecture.md` §8).
 - **Anonymous writes fail closed.** If `auth` is set and the POST resolves no identity, the server
   rejects it 401 unless the subclass names an `anonRole`.
 - **The wire is mode-invariant.** A client cannot tell which mode its room runs. Changing mode is a
@@ -163,17 +171,19 @@ Four files hold the whole contract. Read them before changing anything under `sr
 - `createPartyDb(transport, configs)` / `partyTransport({host, room, token})` — `src/client/party-db.ts`
 - `makePersist(client, channelOf)` / `wireCollections(client, configs)` / `toEvent(mutation)` — `src/client/collection.ts`
 - `applyBatch(sink, batch)` — `src/client/apply.ts`, the only place a batch reaches a collection
+- `ChannelScopes.take` / `.applied` / `.advance` / `.dial` / `.acquire` — `src/client/scopes.ts`, a channel's subscriptions and their cursors (`docs/state-machines.md` 5)
+- `SyncClient.declare` / `.dialSubscribes` / `.dialSince` — `src/client/sync-client.ts`, what a connect asks for
 - `SyncClient.reset` / `.onReset` — `src/client/sync-client.ts`, starting over under a new identity (`docs/architecture.md` §17)
 - `SeqTracker.observe` / `.waitFor` / `.rejectAll` / `.reset` — `src/client/seq-tracker.ts`, settlement with no transport attached
 - `PendingWrites.track` / `.whenIdle` — `src/client/pending-writes.ts`, the POSTs not answered yet (`docs/architecture.md` §7a)
 - `claimKeepalive(body)` — `src/client/keepalive.ts`, which POSTs may outlive the page
-- `sliceTargets(where, column)` / `ChannelSlices` / `SyncClient.registerSliced` — `src/client/slices.ts`, a `sliceBy` collection's subscriptions
+- `sliceTargets(where, column)` — `src/client/slices.ts`, which slices a live query wants; `SyncClient.registerSliced` subscribes to them
 - `WriteError` / `TransportError` / `AuthError` / `ClosedError` / `DroppedError` / `toWriteReject` — `src/client/errors.ts`
 
 **Server**
 
 - `PartyDbServer.onRequest` / `.commit` / `.onConnect` / `.onMessage` / `.onStart` / `.createAdapter` / `.reconnectUser` — `src/server/party-db-server.ts`, the thin subclass
-- `PartyDbCore.init` / `.connect` / `.handleMessage` / `.handleWrite` / `.commit` / `.serialize` / `isPartyDbRequest` — `src/server/core.ts`, the composable core for a host that can't subclass (`docs/architecture.md` §15)
+- `PartyDbCore.init` / `.connect` / `.handleMessage` / `.answer` / `.handleWrite` / `.commit` / `.serialize` / `isPartyDbRequest` — `src/server/core.ts`, the composable core for a host that can't subclass (`docs/architecture.md` §15)
 - `authHooks(authorize)` / `bearer(req)` / `getTokenFromRequest(req)` — `src/server/auth.ts`
 - `buildPlans` / `structuredStmt` / `blobStmt` / `resolveStructured` / `resolvedOpJsonExpr` / `oplogInsertStmt` / `toPg` — `src/server/statements.ts`
 - `assertIdent` / `columnsOf` / `encode` / `decodeRow` / `pgEncode` / `pgDecodeRow` — `src/server/columns.ts`

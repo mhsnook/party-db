@@ -35,7 +35,8 @@ describe('applyBatch', () => {
     ]
     applyBatch(sink, batch(ops))
     expect(calls).toEqual(['begin', 'write', 'write', 'commit'])
-    expect(writes).toEqual(ops)
+    // the insert goes down as an update, which TanStack upserts, so a repeat can't throw
+    expect(writes).toEqual([{ type: 'update', value: { id: 'a' } }, ops[1]])
   })
 
   it('skips begin/write/commit entirely for an empty batch', () => {
@@ -71,7 +72,7 @@ describe('applyBatch', () => {
     applyBatch(sink, batch(ops, { reset: true, ready: true }))
     // clear happens after begin and before any write, all in one commit window
     expect(calls).toEqual(['begin', 'truncate', 'write', 'write', 'commit', 'markReady'])
-    expect(writes).toEqual(ops)
+    expect(writes).toEqual(ops.map((op) => ({ ...op, type: 'update' })))
   })
 
   it('truncates even when a reset batch carries zero ops (the ghost-row cure)', () => {

@@ -6,10 +6,11 @@ import type { ResetReason, Transport } from '../src/client/sync-client.ts'
 import type { SequencedBatch, UpFrame, WriteAck, WriteBatch } from '../src/protocol.ts'
 
 // A transport the test drives by hand: `deliver` a frame, `open` a socket,
-// `close` one with a code. Every write waits until the test answers it.
+// `close` one with a code. Every write waits until the test answers it. `frames` holds
+// every subscribe the room is sent, in the dial or up the socket.
 function hand() {
   let onBatch: (b: SequencedBatch) => void = () => {}
-  let since: () => unknown = () => undefined
+  let resume: Parameters<Transport['subscribe']>[1]
   let open = true
   const openers = new Set<() => void>()
   const closers = new Set<(code: number) => void>()
@@ -20,7 +21,7 @@ function hand() {
     closers.forEach((l) => l(1000))
   })
   const transport: Transport = {
-    subscribe: (cb, opts) => ((onBatch = cb), (since = opts?.since ?? since), () => {}),
+    subscribe: (cb, opts) => ((onBatch = cb), (resume = opts), () => {}),
     send: (batches) => new Promise((answer) => writes.push({ batches, answer })),
     sendFrame: (f) => void frames.push(f),
     isOpen: () => open,
@@ -34,9 +35,9 @@ function hand() {
     frames,
     writes,
     reconnect,
-    since: () => since(),
+    since: () => resume!.since!(),
     deliver: (b: SequencedBatch) => onBatch(b),
-    open: () => ((open = true), openers.forEach((l) => l())),
+    open: () => (frames.push(...resume!.subscribes!()!), (open = true), openers.forEach((l) => l())),
     close: (code: number) => ((open = false), closers.forEach((l) => l(code))),
   }
 }
@@ -94,6 +95,7 @@ describe('reset()', () => {
   it('redials with no cursor, and ignores the old socket until the next one opens', async () => {
     const { t, party } = await loaded()
     expect(t.since()).toBe(3)
+    t.frames.length = 0
     party.reset()
     expect(t.since()).toBeUndefined()
 
@@ -103,7 +105,7 @@ describe('reset()', () => {
     expect(t.frames).toEqual([]) // no subscribe goes up the old socket
 
     t.open()
-    expect(t.frames).toEqual([{ subscribe: 'todos' }])
+    expect(t.frames).toEqual([{ subscribe: 'todos', ref: expect.any(Number) }])
     t.deliver(snapshot('todos', 9, ['b1']))
     await party.db.todos.preload()
     expect([...party.db.todos.keys()]).toEqual(['b1'])
@@ -147,7 +149,7 @@ describe('reset()', () => {
     expect(() => closing.reset()).toThrow(ClosedError)
   })
 
-  it('keeps a collection everyone reads the same, and refills it in place from the next snapshot', async () => {
+  it('keeps a collection everyone reads the same, with its cursor, and catches it up on the next socket', async () => {
     const t = hand()
     const party = createPartyDb(t.transport, [todos, catalog])
     const ready = Promise.all([party.db.todos.preload(), party.db.catalog.preload()])
@@ -160,14 +162,18 @@ describe('reset()', () => {
     expect(party.db.todos).not.toBe(oldTodos)
     expect(party.db.catalog).toBe(oldCatalog)
     expect([...oldCatalog.keys()]).toEqual(['p1', 'p2']) // still on screen while the socket redials
-    expect(t.since()).toBeUndefined()
 
+    t.frames.length = 0
     t.open()
-    t.deliver(snapshot('catalog', 6, ['p2', 'p3']))
-    expect([...oldCatalog.keys()]).toEqual(['p2', 'p3'])
+    // nobody has read the fresh `todos` yet, so only the catalog asks
+    expect(t.frames).toEqual([{ subscribe: 'catalog', since: 3, ref: expect.any(Number) }])
+    const { ref } = t.frames[0] as { ref: number }
+    t.deliver({ channel: 'catalog', seq: 6, ops: [{ type: 'delete', value: { id: 'p1' } }, { type: 'insert', value: { id: 'p3' } }], ref })
+    t.deliver({ channel: 'catalog', seq: 6, ops: [], ready: true, ref })
+    expect([...oldCatalog.keys()].sort()).toEqual(['p2', 'p3'])
   })
 
-  it('keeps the rows a public `snapshot: false` collection tailed, though the room answers the redial with an empty reset', async () => {
+  it('keeps the rows a public `snapshot: false` collection tailed, and what it missed while redialing', async () => {
     const t = hand()
     const feed = definePartyCollection<Row, 'feed'>({ name: 'feed', key: 'id', snapshot: false })
     const party = createPartyDb(t.transport, [feed])
@@ -177,9 +183,13 @@ describe('reset()', () => {
     t.deliver({ channel: 'feed', seq: 4, ops: [{ type: 'insert', value: { id: 'f1' } }] })
 
     party.reset()
+    t.frames.length = 0
     t.open()
-    t.deliver(snapshot('feed', 9, []))
-    expect([...party.db.feed.keys()]).toEqual(['f1'])
+    expect(t.frames).toEqual([{ subscribe: 'feed', since: 4, ref: expect.any(Number) }])
+    const { ref } = t.frames[0] as { ref: number }
+    t.deliver({ channel: 'feed', seq: 7, ops: [{ type: 'insert', value: { id: 'f2' } }], ref })
+    t.deliver({ channel: 'feed', seq: 9, ops: [], ready: true, ref })
+    expect([...party.db.feed.keys()].sort()).toEqual(['f1', 'f2'])
   })
 
   it('still redials when an onReset listener throws, and calls the listeners after it', async () => {
@@ -244,7 +254,7 @@ describe('reset() on a sliced collection', () => {
     await tick()
     expect(t.frames).toEqual([]) // held until the new socket opens
     t.open()
-    expect(t.frames).toEqual([{ subscribe: 'comments', slice: 'A' }])
+    expect(t.frames).toEqual([{ subscribe: 'comments', slice: 'A', ref: expect.any(Number) }])
     t.deliver(snapshot('comments', 9, ['c2'], { slice: 'A' }))
     await load
     expect(thread.toArray.map((r) => r.id)).toEqual(['c2'])

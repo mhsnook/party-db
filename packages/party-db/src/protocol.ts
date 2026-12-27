@@ -40,6 +40,9 @@ export type SequencedBatch<T extends object = Record<string, unknown>> = WriteBa
   // this batch answers a subscribe for this slice. With `reset`, it replaces only
   // the rows of that slice, never the whole channel (docs/architecture.md §18).
   slice?: SliceValue
+  // this batch answers the subscribe that carried the same `ref`. The fan-out carries
+  // none, so a client can tell the two apart while it waits.
+  ref?: number
 }
 
 // Reply to POST /write in controlled mode (the accept-and-ack).
@@ -80,10 +83,15 @@ export type WriteRejectCode = 'missing-row'
 export const PROTO_PARAM = 'proto'
 export const PROTO_VALUE = 'party-db'
 
+// The connect parameter that carries a client's first subscribe frames, as a JSON
+// array, one per unsliced channel it wants. A connect without it gets every unsliced
+// channel, from `?since` (docs/architecture.md §8).
+export const SUBSCRIBE_PARAM = 'subscribe'
+
 // The close code a room sends when a socket's identity has changed (a role
-// granted or revoked, a user deactivated). The client redials WITHOUT `?since`,
-// so it gets a `reset` snapshot read under its new identity: a delta would never
-// take back the rows the old identity could read and the new one cannot.
+// granted or revoked, a user deactivated). The client drops every row that identity
+// decided, and its cursors with them, so it reloads those channels from a snapshot: a
+// delta would never take back rows the old identity could read and the new one cannot.
 export const CLOSE_IDENTITY_CHANGED = 4001
 
 // Checks that a frame is our shape, because composed hosts may not filter
@@ -130,19 +138,19 @@ export function subscriptionKey(slice: SliceValue | null): string {
   return slice === null ? '*' : `=${idOf(slice) ?? ''}`
 }
 
-// The frames a client sends UP the socket. A subscribe asks the room to start
-// sending one channel, or one slice of it, to this socket; the reply is ordinary
-// batches for that channel, ending in one marked `ready` (and `slice`, when a
-// slice was asked for).
+// The frames a client sends UP the socket. A subscribe asks the room for one channel,
+// or one slice of it; the reply is ordinary batches for that channel, each carrying the
+// frame's `ref`, ending in one marked `ready`.
 //
-// - No `slice`: the whole channel. For a channel without `sliceBy` this is the
-//   re-register request (docs/architecture.md §8a), answered with a `reset` snapshot.
-// - `since`: the client already holds this slice as of that seq, so the reply is
-//   the delta after it. A cursor the room no longer retains gets a snapshot.
+// - No `slice`: the whole channel.
+// - `since`: the client already holds this as of that seq, so the reply is the delta
+//   after it. With none, or one the room no longer retains, the reply is a snapshot.
 export type SubscribeFrame = {
   subscribe: string
   slice?: SliceValue
   since?: Cursor
+  // the client's name for this request, echoed on every batch that answers it
+  ref?: number
 }
 
 // Stop sending this slice (or, with no `slice`, the whole-channel subscription)
@@ -160,6 +168,7 @@ export function isUpFrame(value: unknown): value is UpFrame {
   if (typeof value !== 'object' || value === null) return false
   const frame = value as Record<string, unknown>
   if (frame.slice !== undefined && !isSliceValue(frame.slice)) return false
+  if (frame.ref !== undefined && typeof frame.ref !== 'number') return false
   if (typeof frame.subscribe === 'string') {
     return frame.since === undefined || typeof frame.since === 'number' || typeof frame.since === 'string'
   }

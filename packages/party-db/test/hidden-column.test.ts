@@ -104,34 +104,38 @@ describe('the core filters columns whatever the adapter returns', () => {
     })
     await core.connect((message) => frames.push(message), 'https://example.com/')
     await core.connect((message) => frames.push(message), 'https://example.com/?since=0')
+    for (const frame of [{ subscribe: 'people' }, { subscribe: 'people', since: 0 }]) {
+      await core.connect((message) => frames.push(message), `https://example.com/?subscribe=${encodeURIComponent(JSON.stringify([frame]))}`)
+      await core.handleMessage((message) => frames.push(message), JSON.stringify(frame))
+    }
     const committed = await core.commit([])
-    return [...frames.map((frame) => JSON.parse(frame) as SequencedBatch), ...committed].map((b) => b.ops[0])
+    return [...frames.map((frame) => JSON.parse(frame) as SequencedBatch), ...committed].flatMap((b) => b.ops)
   }
 
   it('drops the column from rows and previous rows', async () => {
     const seen = { id: 'a', name: 'Ann' }
     const ops = await sentBy(z.object({ id: z.string(), name: z.string() }))
-    expect(ops).toEqual(Array(4).fill({ type: 'update', value: seen, previousValue: seen }))
+    expect(ops).toEqual(Array(8).fill({ type: 'update', value: seen, previousValue: seen }))
   })
 
   it('drops a serverOnly column', async () => {
     const seen = { id: 'a', name: 'Ann' }
     const ops = await sentBy(z.object({ id: z.string(), name: z.string(), secret: z.string().optional() }), { serverOnly: ['secret'] })
-    expect(ops).toEqual(Array(4).fill({ type: 'update', value: seen, previousValue: seen }))
+    expect(ops).toEqual(Array(8).fill({ type: 'update', value: seen, previousValue: seen }))
   })
 
   it('keeps the key when the schema leaves it out', async () => {
     const ops = await sentBy(z.object({ name: z.string() }))
-    expect(ops.map((op) => op.value)).toEqual(Array(4).fill({ id: 'a', name: 'Ann' }))
+    expect(ops.map((op) => op.value)).toEqual(Array(8).fill({ id: 'a', name: 'Ann' }))
   })
 
   it('starts with a field name that is not a SQL identifier', async () => {
     const ops = await sentBy(z.object({ id: z.string(), name: z.string(), 'first-name': z.string().optional() }))
-    expect(ops.map((op) => op.value)).toEqual(Array(4).fill({ id: 'a', name: 'Ann' }))
+    expect(ops.map((op) => op.value)).toEqual(Array(8).fill({ id: 'a', name: 'Ann' }))
   })
 
   it('sends a schema-less row whole', async () => {
     const ops = await sentBy(undefined)
-    expect(ops.map((op) => op.value)).toEqual(Array(4).fill(row))
+    expect(ops.map((op) => op.value)).toEqual(Array(8).fill(row))
   })
 })

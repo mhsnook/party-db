@@ -1,7 +1,7 @@
 // The re-register path, end to end in workerd (issue #47). TanStack DB cleans a
 // collection up when its last subscriber leaves and restarts sync on the next
 // access; the restarted collection is EMPTY, and nothing replays it. So the
-// client sends the one up-frame — `{ snapshot: <channel> }` — and the room
+// client sends `{ subscribe: <channel> }` up the socket, and the room
 // answers that connection with a `reset` snapshot.
 //
 // Two levels here, because the bug and the invariant live at different ones:

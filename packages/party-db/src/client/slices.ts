@@ -1,14 +1,11 @@
-// The client half of read slicing (docs/architecture.md §18): which slices of one
-// sliced channel this client is subscribed to, and the cursor each released slice
-// was dropped at.
+// Which slices of a sliced channel a live query needs (docs/architecture.md §18).
 //
-// TanStack DB drives it. A live query on an on-demand collection calls
-// `loadSubset` with its `where`, and `unloadSubset` with the same options when it
-// goes away; `sliceTargets` reads the `sliceBy` equality out of that `where`.
+// TanStack DB asks. A live query on an on-demand collection calls `loadSubset` with
+// its `where`, and `unloadSubset` with the same options when it goes away;
+// `sliceTargets` reads the `sliceBy` equality out of that `where`.
 
 import { parseWhereExpression, type LoadSubsetOptions } from '@tanstack/db'
-import { idOf, isSliceValue, subscriptionKey, type Cursor, type SequencedBatch, type SliceValue, type UpFrame } from '../protocol.ts'
-import type { SliceApply } from './apply.ts'
+import { isSliceValue, subscriptionKey, type SliceValue } from '../protocol.ts'
 
 // A subscription target: one slice value, or `null` for the whole channel.
 export type SliceTarget = SliceValue | null
@@ -42,133 +39,4 @@ export function sliceTargets(where: LoadSubsetOptions['where'], column: string):
   if (result === null || result === ANY) return [null]
   const seen = new Map(result.map((v) => [subscriptionKey(v), v]))
   return [...seen.values()]
-}
-
-type Waiter = { resolve: () => void; reject: (error: Error) => void }
-
-type Entry = {
-  target: SliceTarget
-  refs: number
-  loaded: boolean
-  // the cursor this subscribe asks from, until its reply arrives
-  since?: Cursor
-  waiters: Waiter[]
-}
-
-// A sliced channel's subscriptions, and how its batches apply (`SliceApply`).
-export class ChannelSlices implements SliceApply {
-  private entries = new Map<string, Entry>()
-  // released slices: the room seq they were dropped at. Their rows stay in the
-  // collection, so subscribing again asks only for what changed after this.
-  private cursors = new Map<string, Cursor>()
-  // set by a dispose that failed its waiters: the collection was replaced or the
-  // client closed, so a query still on it must not subscribe on the next socket
-  private retired?: Error
-
-  constructor(
-    readonly channel: string,
-    readonly column: string,
-    readonly rows: SliceApply['rows'],
-    private send: (frame: UpFrame) => void,
-    private roomSeq: () => Cursor | undefined,
-  ) {}
-
-  accepts(row: Record<string, unknown>): boolean {
-    if (this.entries.has(subscriptionKey(null))) return true
-    const id = idOf(row[this.column])
-    return id !== null && this.entries.has(subscriptionKey(id))
-  }
-
-  acquire(targets: SliceTarget[]): true | Promise<void> {
-    if (this.retired) return Promise.reject(this.retired)
-    const waits: Promise<void>[] = []
-    for (const target of targets) {
-      const key = subscriptionKey(target)
-      let entry = this.entries.get(key)
-      if (!entry) {
-        entry = { target, refs: 0, loaded: false, since: this.cursors.get(key), waiters: [] }
-        this.cursors.delete(key)
-        this.entries.set(key, entry)
-        this.send(this.subscribeFrame(entry))
-      }
-      entry.refs++
-      if (!entry.loaded) waits.push(this.wait(entry))
-    }
-    return waits.length ? Promise.all(waits).then(() => {}) : true
-  }
-
-  // A release waits a microtask before unsubscribing: TanStack re-loads every
-  // subset right after a truncate by unloading and loading it again, and that
-  // pair must not cost a round trip.
-  release(targets: SliceTarget[]): void {
-    for (const target of targets) {
-      const key = subscriptionKey(target)
-      const entry = this.entries.get(key)
-      if (!entry) continue
-      entry.refs--
-      if (entry.refs > 0) continue
-      queueMicrotask(() => {
-        if (this.entries.get(key) !== entry || entry.refs > 0) return
-        this.entries.delete(key)
-        // a slice released before its reply keeps the cursor it was asking from:
-        // its rows from the earlier load are still in the collection
-        const seq = entry.loaded ? this.roomSeq() : entry.since
-        if (seq !== undefined) this.cursors.set(key, seq)
-        for (const w of entry.waiters.splice(0)) w.resolve()
-        this.send(this.unsubscribeFrame(target))
-      })
-    }
-  }
-
-  // After a batch applied: a `ready` batch is the end of a subscribe's reply.
-  // Its waiters resolve once TanStack says the rows are visible.
-  applied(batch: SequencedBatch, receipt: true | Promise<void>): void {
-    if (batch.reset && batch.slice === undefined) this.cursors.clear() // the rows they pointed at are gone
-    if (!batch.ready) return
-    const entry = this.entries.get(subscriptionKey(batch.slice ?? null))
-    if (!entry || entry.loaded) return
-    entry.loaded = true
-    entry.since = undefined
-    const waiters = entry.waiters.splice(0)
-    Promise.resolve(receipt).then(
-      () => waiters.forEach((w) => w.resolve()),
-      (error: Error) => waiters.forEach((w) => w.reject(error)),
-    )
-  }
-
-  // A new socket starts with no subscriptions: ask again for each one, from the
-  // last seq we saw for a loaded slice, or from where it was asking before.
-  resubscribe(): void {
-    for (const entry of this.entries.values()) {
-      if (entry.loaded) entry.since = this.roomSeq()
-      this.send(this.subscribeFrame(entry))
-    }
-  }
-
-  // The collection was cleaned up and its rows dropped: no cursor still applies.
-  dispose(error?: Error): void {
-    this.retired = error
-    for (const entry of this.entries.values()) {
-      for (const w of entry.waiters.splice(0)) (error ? w.reject(error) : w.resolve())
-      if (!error) this.send(this.unsubscribeFrame(entry.target))
-    }
-    this.entries.clear()
-    this.cursors.clear()
-  }
-
-  private subscribeFrame(entry: Entry): UpFrame {
-    return {
-      subscribe: this.channel,
-      ...(entry.target === null ? {} : { slice: entry.target }),
-      ...(entry.since === undefined ? {} : { since: entry.since }),
-    }
-  }
-
-  private unsubscribeFrame(target: SliceTarget): UpFrame {
-    return target === null ? { unsubscribe: this.channel } : { unsubscribe: this.channel, slice: target }
-  }
-
-  private wait(entry: Entry): Promise<void> {
-    return new Promise((resolve, reject) => entry.waiters.push({ resolve, reject }))
-  }
 }

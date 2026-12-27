@@ -2,8 +2,9 @@
 
 ## Unreleased - v0.3
 
-A write now survives the page unloading, and an app can wait for its writes. Three server
-fixes come with it. Nothing in the API was removed or renamed, but one fix changes what
+A write now survives the page unloading, and an app can wait for its writes. Each
+collection now keeps its own place in the room's history, so a dropped connection no longer
+leaves one stale. Three server fixes come with it. Nothing in the API was removed or renamed, but one fix changes what
 clients receive: a column your schema does not list is no longer sent.
 
 - **Breaking: a column the schema does not list is never sent (#102).** The server read
@@ -28,6 +29,28 @@ clients receive: a column your schema does not list is no longer sent.
   once every write sent so far is answered or has failed.
 - **`guardUnload()` on `createPartyDb` (#99).** Opt-in: the browser asks before the page
   closes while a write is pending.
+- **Fixed: a drop partway through a load no longer leaves a collection stale (#79).** One
+  cursor stood for every collection, so the first one to load dated the rest. Each
+  collection, and each slice of one, now has its own cursor and catches up from there.
+  Deploy the server and the client together, as with any version. What an app can notice:
+  - A write that arrives while a collection is catching up after a drop now shows with the
+    rest of what it missed, not ahead of it.
+  - A `'public'` collection fetches only what it missed after a `reset()`, not a full
+    snapshot. A `snapshot: false` one no longer misses rows written while it redialed.
+  - A `'public'` `snapshot: false` collection empties when it reconnects after the room
+    has dropped the history it needs. It used to keep its rows, deleted ones included.
+  - A synced insert reaches the collection as an upsert, so a row that arrives twice can't
+    throw TanStack's duplicate-key error. A synced row replaces the one held, whole: each
+    collection's `rowUpdateMode` is now `full`.
+  - After a room's storage is wiped or restored, `reset()` no longer clears the old rows of
+    a `'public'` collection (#83). Reload the page, or build a new client.
+- **Fixed: a slice that reloaded while a delete was unconfirmed could bring the row back.**
+- **`Transport.subscribe` may be handed `subscribes` beside `since`.** A transport of your
+  own can ignore it. `since` is then undefined until every collection has loaded, so a drop
+  during a load reloads them all, and empties a `snapshot: false` one. If yours has
+  `sendFrame`, `isOpen` and `onOpen`, it can read `subscribes` once per dial and send the
+  result as `?subscribe=<JSON>` in place of `?since`, unless the result is undefined. Then a
+  write that arrives during a catch-up can't leave a gap.
 - **A removed collection's history no longer replays (#66).** Its `_oplog` entries
   outlive it, and a connect with `?since` used to send them to every client,
   anonymous ones included, whatever the collection's read policy had been. A batch

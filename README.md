@@ -353,7 +353,7 @@ Per collection, on `definePartyCollection`:
 | `ownerColumn` | none | the column that must equal the writer's uid for an `'owner'` policy; set alone, it makes the collection fully private |
 | `access` | `'public'` | who may read, insert, update and delete: one policy or grant, or one per verb (`docs/architecture.md` §17 and [Roles](#roles)) |
 | `serverOnly` | none | columns the server stores and never sends. Your own `commit()` can write them; a client insert or update that names one is rejected 400. Each must be optional in `schema`, with no default ([cookbook 9](docs/cookbooks/09-server-originated-writes.md#a-column-only-the-server-sees)) |
-| `snapshot` | `true` | `false` sends a connecting client no rows for this collection; it tails from there, and reconnects still fill the gap |
+| `snapshot` | `true` | `false` sends a connecting client no rows for this collection; it tails from there, and a reconnect still fills the gap. If the gap is older than `oplogRetention`, the collection empties and tails again |
 
 Per room, as class fields on your `PartyDbServer` subclass:
 
@@ -459,9 +459,7 @@ reads depend on the user with a fresh one. Each fresh collection is `loading` un
 its snapshot arrives under the new identity, and the old ones are emptied.
 
 A collection with a `'public'` read is the same for everyone, so a reset keeps it.
-Its rows stay on screen, and the next snapshot replaces them in place. A kept
-`snapshot: false` collection keeps the rows it tailed, and misses any written while
-the socket redials.
+Its rows stay on screen, and the redial fetches what it missed.
 
 A reset happens two ways:
 
@@ -628,8 +626,9 @@ Paths are relative to `packages/party-db/`.
 | --- | --- |
 | `src/protocol.ts` | wire contract: `WriteEvent` / `WriteBatch` / `SequencedBatch` / `WriteAck` / the subscribe and unsubscribe up-frames |
 | `src/client/apply.ts` | `applyBatch(sink, batch)` — the client's batch-apply helper (drives TanStack's `sync`) |
-| `src/client/sync-client.ts` | one stream + channel registry + `waitForSeq` settlement; asks for a snapshot when a collection re-registers |
-| `src/client/slices.ts` | a sliced collection's subscriptions: `where` → slices, refcounts, per-slice cursors |
+| `src/client/sync-client.ts` | one stream + channel registry + `waitForSeq` settlement |
+| `src/client/scopes.ts` | what each channel is subscribed to, whole or by slice, and how far each has got |
+| `src/client/slices.ts` | which slices a live query's `where` needs |
 | `src/client/seq-tracker.ts` | pure settlement: per-channel high-water mark, waiters, timeout |
 | `src/client/pending-writes.ts` | which write POSTs are unanswered: `pendingWrites` / `onPendingWrites` / `whenIdle` |
 | `src/client/keepalive.ts` | which write POSTs go out with `keepalive`, under the browser's limits |

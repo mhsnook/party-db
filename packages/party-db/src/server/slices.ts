@@ -32,8 +32,8 @@ export interface PartyDbConnection {
 // into one whole-channel subscription.
 export const MAX_SUBSCRIPTIONS = 100
 
-// The hibernation slot is 16 KiB, shared with partyserver's own record and the
-// app's `state`. A socket whose subscriptions outgrow this budget (long slice
+// The hibernation slot is 16 KiB, shared with partyserver's own record, which holds the
+// connect URL, and the app's `state`. A socket whose subscriptions outgrow this budget (long slice
 // values, many channels) is folded to every channel whole, which always fits.
 const MAX_SLOT_BYTES = 8_192
 const bytesOf = (subscriptions: Subscription[]) => new TextEncoder().encode(JSON.stringify(subscriptions)).length
