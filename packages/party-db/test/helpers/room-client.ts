@@ -10,6 +10,9 @@ import type { Transport } from '../../src/client/sync-client.ts'
 import type { SequencedBatch, WriteEvent } from '../../src/protocol.ts'
 import { collections, flush, FakePartySocket, UNSLICED, type Channel, type Room, type Row } from './room.ts'
 
+// The key of the query that watches every thread: a whole-channel subscription.
+export const EVERY_THREAD = '*'
+
 type Settling = { channel: Channel; thread?: string; outcome?: 'resolved' | Error; excused?: boolean }
 
 // One client, and a log of every op its collections were handed.
@@ -75,14 +78,17 @@ export class Client {
   }
 
   watch(thread: string): void {
-    const query = createLiveQueryCollection((q) => q.from({ c: this.party.db.comments }).where(({ c }) => eq(c.thread_id, thread)))
+    const query = createLiveQueryCollection((q) => {
+      const all = q.from({ c: this.party.db.comments })
+      return thread === EVERY_THREAD ? all : all.where(({ c }) => eq(c.thread_id, thread))
+    })
     this.threads.set(thread, query)
     this.track(query.preload())
   }
 
   async unwatch(thread: string): Promise<void> {
     // a write to a slice its writer stops watching never streams back (§18)
-    for (const write of this.writes) if (write.thread === thread) write.excused = true
+    for (const write of this.writes) if (write.channel === 'comments' && (thread === EVERY_THREAD || write.thread === thread)) write.excused = true
     await this.threads.get(thread)?.cleanup()
     this.threads.delete(thread)
     await flush()
@@ -146,7 +152,7 @@ export class Client {
       compare('feed', held, wanted)
     }
     for (const [thread, query] of this.threads) {
-      compare(`thread ${thread}`, query.values(), this.room.rows('comments').filter((r) => r.thread_id === thread))
+      compare(`thread ${thread}`, query.values(), this.room.rows('comments').filter((r) => thread === EVERY_THREAD || r.thread_id === thread))
     }
     for (const write of this.writes) {
       if (write.outcome === undefined && !write.excused) wrong.push(`settlement: a write to ${write.channel} never settled`)
@@ -198,7 +204,7 @@ export class Client {
             }
             seen.set(row.id, { rev: row.rev, gone: false })
           }
-          if (channel === 'comments' && op.type !== 'delete' && !this.threads.has(row.thread_id!)) {
+          if (channel === 'comments' && op.type !== 'delete' && !this.threads.has(row.thread_id!) && !this.threads.has(EVERY_THREAD)) {
             this.violations.push(`reach: a row of thread ${row.thread_id} arrived, which nobody watches`)
           }
         }

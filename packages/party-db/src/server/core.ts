@@ -365,12 +365,16 @@ export class PartyDbCore {
   private async answer(send: (message: string) => void, frames: SubscribeFrame[], viewer: Viewer): Promise<void> {
     const only = frames.length === 1 ? frames[0]!.subscribe : undefined
     const wants = frames.map((frame) => ({ frame, since: frame.since === undefined ? null : cursorParam(String(frame.since)) }))
+    // One replay from the oldest cursor the `_oplog` still covers serves every newer one.
+    // Usually that is the first tried; past it, halve the rest, so a connect with many
+    // cursors can't hold the queue for a read each.
+    const cursors = [...new Set(wants.flatMap((w) => w.since ?? []))].sort((a, b) => a - b)
     let delta: SequencedBatch[] | null = null
     let from = 0
-    for (const since of [...new Set(wants.flatMap((w) => w.since ?? []))].sort((a, b) => a - b)) {
-      from = since
-      delta = await this.adapter.replaySince(since, only)
-      if (delta) break
+    for (let low = 0, high = cursors.length, at = 0; low < high; at = (low + high) >> 1) {
+      const found = await this.adapter.replaySince(cursors[at]!, only)
+      if (found) [delta, from, high] = [found, cursors[at]!, at]
+      else low = at + 1
     }
     const snapshots: SubscribeFrame[] = []
     for (const { frame, since } of wants) {

@@ -227,6 +227,19 @@ describe('slice scopes', () => {
     expect(c.deliver({ seq: 10, ops: put('a', 'A') })).toEqual(['a'])
   })
 
+  it('leaves out a live row while the whole channel catches up, though its slice still waits for a snapshot', () => {
+    const c = channel('thread')
+    c.s.acquire([null]) // ref 1
+    c.deliver({ seq: 3, ref: 1, ...loaded })
+    c.s.subscribe() // ref 2, from 3
+    c.s.acquire(['A']) // ref 3
+    expect(c.deliver({ seq: 6, ops: put('a', 'A') })).toEqual([])
+    expect(c.deliver({ seq: 5, ops: put('a', 'A'), ref: 2 })).toEqual(['a'])
+    expect(c.deliver({ seq: 6, ops: put('a', 'A'), ref: 2 })).toEqual(['a'])
+    c.deliver({ seq: 6, ready: true, ref: 2 })
+    expect(c.deliver({ seq: 7, ops: put('a', 'A') })).toEqual(['a'])
+  })
+
   describe('and settlement', () => {
     // subscribed to A, and to B again from seq 3 with the reply still to come
     function catchingUp() {

@@ -614,6 +614,26 @@ describe('SyncClient re-register while the socket is down', () => {
     expect(ops).toEqual([{ id: 'a' }, { id: 'b' }])
   })
 
+  it('resumes a since replay that was cut short from where it stopped, on every channel', () => {
+    const t = openTransport()
+    const client = new SyncClient(t.transport)
+    for (const channel of ['todos', 'lists']) client.register(channel, recorder().sink)
+    t.open()
+    t.push(snapshotOf('todos', 0))
+    t.push(snapshotOf('lists', 0))
+    t.drop()
+    // `todos` catches up past a row that came and went, and the socket drops
+    const [todos] = t.subscribes()!
+    t.open()
+    t.push({ channel: 'todos', seq: 2, ops: [], ready: true, ref: todos!.ref })
+    t.drop()
+    expect(t.since()).toBe(0)
+    t.open()
+    t.push(seqBatch('todos', 1, { id: 'x' })) // the delete at 2 never arrives
+    t.drop()
+    expect(t.subscribes()!.map((f) => f.since)).toEqual([1, 1])
+  })
+
   it('asks on the open when the dial read nothing from this client', () => {
     const t = openTransport()
     const client = new SyncClient(t.transport) // created while the socket was dialing

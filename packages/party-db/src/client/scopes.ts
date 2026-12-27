@@ -97,6 +97,13 @@ export class ChannelScopes {
     this.owed = undefined
   }
 
+  // The next socket replays every op after `seq`, older ones this channel already took
+  // included. Until it has them all again, a cursor past `seq` would skip some of them.
+  rewind(seq: Cursor): void {
+    const scope = this.scopes.get(WHOLE)
+    if (scope?.cursor !== undefined) scope.cursor = seq
+  }
+
   // ---- every channel ----
 
   // A new socket holds no subscriptions: ask for each scope again, from its cursor.
@@ -148,8 +155,11 @@ export class ChannelScopes {
     // the room may send a row nobody here asked for: over-delivery is its safe failure
     return this.narrow(batch, (row) => {
       const covering = this.covering(row)
-      if (covering.some((scope) => !catchingUp(scope))) return true
-      for (const scope of covering) scope.withheld = true
+      const behind = covering.filter(catchingUp)
+      // One scope that is caught up is enough: `heldElsewhere` then keeps the older ops
+      // out. One that waits for a snapshot can't do that, having no cursor.
+      if (!behind.length || covering.some((scope) => scope.ask === undefined)) return covering.length > 0
+      for (const scope of behind) scope.withheld = true
       return false
     })
   }

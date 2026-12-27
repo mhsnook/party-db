@@ -8,8 +8,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createPartyDb, partyTransport } from '../src/client/party-db.ts'
-import { collections, FakePartySocket, flush, Room, type Channel } from './helpers/room.ts'
-import { Client } from './helpers/room-client.ts'
+import { collections, FakePartySocket, flush, Room, type Channel, type Row } from './helpers/room.ts'
+import { Client, EVERY_THREAD } from './helpers/room-client.ts'
 
 vi.mock('partysocket', async () => ({ default: (await import('./helpers/room.ts')).FakePartySocket }))
 
@@ -494,6 +494,7 @@ function randomFrom(seed: number) {
 
 const CHANNELS: Channel[] = ['notes', 'mine', 'feed', 'comments']
 const THREADS = ['A', 'B']
+const QUERIES = [...THREADS, EVERY_THREAD]
 const USERS = ['ann', 'bob']
 
 async function runSchedule(seed: number, routed: boolean) {
@@ -507,17 +508,19 @@ async function runSchedule(seed: number, routed: boolean) {
   // one write by `writer`, or by the host: an insert, or a change to a row it can see
   const write = async (writer?: Client) => {
     const channel = of(CHANNELS)
-    const thread_id = writer ? of([...writer.threads.keys(), undefined]) : of(THREADS)
+    const query = writer ? of([...writer.threads.keys(), undefined]) : EVERY_THREAD
+    const thread_id = query === EVERY_THREAD ? of(THREADS) : query
     if (channel === 'comments' && thread_id === undefined) return
     const extra = channel === 'comments' ? { thread_id } : channel === 'mine' ? { owner: writer?.uid ?? of(USERS) } : {}
     const known = writer
-      ? [...(channel === 'comments' ? writer.threads.get(thread_id!)! : (writer.party.db[channel] as any)).values()]
+      ? [...(channel === 'comments' ? writer.threads.get(query!)! : (writer.party.db[channel] as any)).values()]
       : room.rows(channel).filter((r) => channel !== 'comments' || r.thread_id === thread_id)
     const type = known.length && pick(2) ? of(['update', 'delete'] as const) : 'insert'
-    const id = type === 'insert' ? `r${++row}` : (of(known) as { id: string }).id
+    const held = type === 'insert' ? undefined : (of(known) as Row)
+    const id = held?.id ?? `r${++row}`
     steps.push(`${writer?.uid ?? 'host'} ${type}s ${channel}/${id}`)
     if (!writer) return room.write(channel, type, { id, ...(channel === 'comments' && type === 'update' ? { thread_id } : extra) })
-    writer.write(channel, type, { id, ...extra })
+    writer.write(channel, type, { id, ...extra, ...(held?.thread_id && { thread_id: held.thread_id }) })
     // the POST commits before the next step, so revs rise in commit order
     await flush()
   }
@@ -552,7 +555,7 @@ async function runSchedule(seed: number, routed: boolean) {
           await socket.accept()
         }
       } else if (roll < 18) {
-        const thread = of(THREADS)
+        const thread = of(QUERIES)
         steps.push(`${uid} ${client.threads.has(thread) ? 'leaves' : 'opens'} thread ${thread}`)
         if (client.threads.has(thread)) await client.unwatch(thread)
         else client.watch(thread)

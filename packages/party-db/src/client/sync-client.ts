@@ -194,6 +194,7 @@ export class SyncClient {
       else if (lowest === undefined || this.compare(cursor, lowest) < 0) lowest = cursor
     }
     if (whole) lowest = undefined
+    if (lowest !== undefined) for (const scopes of this.unsliced()) scopes.rewind(lowest)
     this.dialed = lowest === undefined ? 'whole' : 'since'
     return lowest
   }

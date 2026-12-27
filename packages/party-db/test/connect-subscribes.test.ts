@@ -87,6 +87,17 @@ describe('a connect that carries subscribes', () => {
     ])
   })
 
+  it('finds the oldest cursor it can replay from in a few reads, however many cursors there are', async () => {
+    const { core, ask, reads } = await filled(8)
+    for (let i = 5; i <= 72; i++) await core.commit(insert('notes', `n${i}`)) // holds seqs 65 to 72
+    const cursors = Array.from({ length: 70 }, (_, since) => ({ subscribe: 'notes', since, ref: since }))
+    const frames = await ask(cursors)
+    const whole = new Set(frames.filter((f) => f.reset).map((f) => f.ref))
+    expect(cursors.filter((c) => !whole.has(c.ref)).map((c) => c.since)).toEqual([64, 65, 66, 67, 68, 69])
+    expect(reads.replaySince.mock.calls.length).toBeLessThanOrEqual(8)
+    expect(reads.snapshot).toHaveBeenCalledTimes(1)
+  })
+
   it('reads every table at once when every channel needs a snapshot', async () => {
     const { ask, reads } = await filled()
     const frames = await ask([

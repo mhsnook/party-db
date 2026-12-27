@@ -978,7 +978,8 @@ The failure direction is chosen on purpose:
 - If a socket's subscriptions would outgrow the slot's budget (long slice values,
   many channels), every channel it watches folds to whole.
 
-In both cases the cost is bandwidth, never a missed row.
+In these cases the cost is bandwidth, not a missed row. Edge 4 in
+`docs/state-machines.md` names two exceptions.
 
 A composed host (§15) that passes no `connections` still works. Sliced writes go out
 through its `broadcast`, to the whole audience, and the client drops what it didn't

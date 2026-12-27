@@ -191,7 +191,8 @@ stateDiagram-v2
   cursor any wanted channel holds, or none while one of them holds no cursor. An app's own
   transport dials this way, and so does `partyTransport` when the subscribes are longer
   than `MAX_SUBSCRIBES_LENGTH`. The replay has no `ref` and no marker, so no scope waits
-  for it (`stopAsking`).
+  for it (`stopAsking`). Every cursor drops to that seq first (`rewind`): the replay sends
+  older ops again, and a drop partway through must not leave a newer cursor over them.
 - **Without `sendFrame`**, TornDown keeps the scope and buffers in `pending`, because
   nothing can ask later. A collection that registers again stays `loading` until a
   reconnect reloads it (architecture §8a).
@@ -275,7 +276,9 @@ asks for every scope again, so nothing reads the difference.
   subscribe is answered. An op from the fan-out can therefore arrive ahead of older ones
   the scope is missing. Counting it would lose those on the next drop, and applying it
   would let the replay put the older row back. A scope with no cursor waits for a snapshot,
-  which has neither problem.
+  which has neither problem. On a sliced channel a row can belong to two scopes, the whole
+  channel and its slice. It is left out while one of them catches up, unless the other has
+  been answered.
 - **Why Current rises with any channel's frame.** Frames arrive in seq order, so a frame
   at seq 90 proves that nothing at or below 90 is still to come. Without this, a quiet
   channel's cursor would age out of the `_oplog` and the channel would reload. A `reset`
@@ -503,7 +506,8 @@ stateDiagram-v2
 ```
 
 The subscribes of one connect share their reads: one `replaySince` from the lowest cursor
-the window still covers, and one `snapshot()` when every unsliced channel needs its rows.
+the window still covers, found by halving when the lowest is too old, and one
+`snapshot()` when every unsliced channel needs its rows.
 
 A connect with no readable `?subscribe=` classifies its one `?since=` the same way, for
 every unsliced channel at once. Its delta has no marker. It doesn't need one: that client
@@ -659,6 +663,9 @@ suite once the edge is closed. Edge 3 is pinned as passing in
 4. **A slice fold is sticky** (#86). Once machine 12 folds a channel to whole, the client
    never sends a whole-channel unsubscribe for it (it never subscribed whole). The
    socket gets that whole channel until it reconnects. This follows the "fail toward
-   sending too much" rule, at a bandwidth cost.
+   sending too much" rule, at a bandwidth cost. One case sends too little: if the socket
+   also held a whole-channel subscription when the slices folded, letting go of that one
+   removes the fold too, and the slices still watched stop arriving. Two clients on one
+   transport share a subscription list, so one letting go of a slice stops it for both.
 5. **Re-register frames are not coalesced** (#87). Architecture §8a already names this: a
    client that re-registers in a loop queues full-table reads ahead of writes.
