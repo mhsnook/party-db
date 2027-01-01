@@ -11,7 +11,7 @@
 // read after them and carries them again, behind the older ones the scope is missing. A
 // scope with no cursor takes them, since the snapshot it waits for replaces everything.
 
-import { idOf, subscriptionKey, type Cursor, type SequencedBatch, type SubscribeFrame, type UpFrame } from '../protocol.ts'
+import { idOf, subscriptionKey, type Cursor, type SequencedBatch, type SliceValue, type SubscribeFrame, type UpFrame, type WriteEvent } from '../protocol.ts'
 import type { SliceRows } from './apply.ts'
 import type { CursorCompare } from './seq-tracker.ts'
 import type { SliceTarget } from './slices.ts'
@@ -56,6 +56,8 @@ export class ChannelScopes {
   // set by a dispose that failed its waiters: the collection was replaced or the
   // client closed, so a query still on it must not subscribe on the next socket
   private retired?: Error
+  // for a `sliceBy` channel, the slice each row in the collection is in, by the row's key
+  private sliceOfRow = new Map<unknown, string>()
 
   constructor(
     readonly channel: string,
@@ -119,7 +121,11 @@ export class ChannelScopes {
     const scope = this.scopes.get(subscriptionKey(batch.slice ?? null))
     if (batch.ref !== undefined && scope?.ask !== batch.ref) return this.pass(batch, scope)
     if (!scope && (batch.slice !== undefined || !this.slicing)) return this.pass(batch)
-    const taken = this.narrow(batch, (row) => (batch.reset ? this.covering(row).length > 0 : !this.heldElsewhere(row, batch.seq, scope)))
+    if (batch.reset) this.emptied(batch.slice)
+    const taken = this.narrow(batch, (op) => {
+      if (batch.reset) return this.covering(op.value).length > 0
+      return !this.heldElsewhere(this.keysOf(op.value), batch.seq, scope) && !this.movedOn(op, batch.seq, scope)
+    })
     // the rows the released cursors pointed at are gone
     if (batch.reset && batch.slice === undefined) this.released.clear()
     if (scope) {
@@ -153,8 +159,8 @@ export class ChannelScopes {
       return null
     }
     // the room may send a row nobody here asked for: over-delivery is its safe failure
-    return this.narrow(batch, (row) => {
-      const covering = this.covering(row)
+    return this.narrow(batch, (op) => {
+      const covering = this.covering(op.value)
       const behind = covering.filter(catchingUp)
       // One scope that is caught up is enough: `heldElsewhere` then keeps the older ops
       // out. One that waits for a snapshot can't do that, having no cursor.
@@ -239,6 +245,7 @@ export class ChannelScopes {
     }
     this.scopes.clear()
     this.released.clear()
+    this.sliceOfRow.clear()
     this.settle()
   }
 
@@ -269,22 +276,54 @@ export class ChannelScopes {
   }
 
   private keysOf(row: Record<string, unknown>): string[] {
-    const id = this.slicing && idOf(row[this.slicing.column])
-    return id ? [WHOLE, subscriptionKey(id)] : [WHOLE]
+    const key = this.sliceKey(row)
+    return key === WHOLE ? [WHOLE] : [WHOLE, key]
   }
 
-  // Whether another scope already took this row to `seq` or past it. A whole-channel
-  // reply overlaps the slices held beside it, and must not take their rows back.
-  private heldElsewhere(row: Record<string, unknown>, seq: Cursor, scope: Scope | undefined): boolean {
+  // The key of the slice a row is in, or `WHOLE` for a row in none.
+  private sliceKey(row: Record<string, unknown>): string {
+    const id = this.slicing && idOf(row[this.slicing.column])
+    return id ? subscriptionKey(id) : WHOLE
+  }
+
+  // Whether another scope, among `keys`, already took its rows to `seq` or past it. A
+  // whole-channel reply overlaps the slices held beside it, and must not take their rows back.
+  private heldElsewhere(keys: string[], seq: Cursor, scope: Scope | undefined): boolean {
     if (!this.slicing) return false
-    const others = this.covering(row).filter((other) => other !== scope)
-    const cursors = [...others.map((other) => other.cursor), ...this.keysOf(row).map((key) => this.released.get(key))]
+    const others = keys.flatMap((key) => this.scopes.get(key) ?? []).filter((other) => other !== scope)
+    const cursors = [...others.map((other) => other.cursor), ...keys.map((key) => this.released.get(key))]
     return cursors.some((cursor) => cursor !== undefined && this.link.compare(cursor, seq) >= 0)
   }
 
+  // Whether a replayed op is about a slice its row has since left. A row deleted and
+  // created again under the same key can change slices, and each slice's reply replays
+  // only its own half of that, in whichever order the slices were asked for. So the
+  // slice the row left never deletes it, and never puts an older version of it back.
+  private movedOn(op: WriteEvent, seq: Cursor, scope: Scope | undefined): boolean {
+    const holder = this.slicing && this.sliceOfRow.get(op.value[this.slicing.key])
+    if (holder === undefined || holder === this.sliceKey(op.value)) return false
+    return op.type === 'delete' || this.heldElsewhere([WHOLE, holder], seq, scope)
+  }
+
   // An unsliced channel has one scope, so it takes a batch whole or not at all.
-  private narrow(batch: SequencedBatch, keep: (row: Record<string, unknown>) => boolean): SequencedBatch {
-    return this.slicing ? { ...batch, ops: batch.ops.filter((op) => keep(op.value)) } : batch
+  private narrow(batch: SequencedBatch, keep: (op: WriteEvent) => boolean): SequencedBatch {
+    const { slicing } = this
+    if (!slicing) return batch
+    const ops = batch.ops.filter((op) => {
+      if (!keep(op)) return false
+      // recorded op by op: a later op in this batch can be about the same row
+      if (op.type === 'delete') this.sliceOfRow.delete(op.value[slicing.key])
+      else this.sliceOfRow.set(op.value[slicing.key], this.sliceKey(op.value))
+      return true
+    })
+    return { ...batch, ops }
+  }
+
+  // A reset replaces the rows of one slice, or all of them.
+  private emptied(slice: SliceValue | undefined): void {
+    if (slice === undefined) return this.sliceOfRow.clear()
+    const emptied = subscriptionKey(slice)
+    for (const [key, held] of this.sliceOfRow) if (held === emptied) this.sliceOfRow.delete(key)
   }
 
   private later<A extends Cursor | undefined>(a: A, b: Cursor | undefined): A | Cursor {

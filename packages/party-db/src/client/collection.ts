@@ -103,7 +103,7 @@ export function wireCollections(client: SyncClient, configs: readonly PartyColle
             ? client.register(cfg.name, params)
             : // not `entries()`: that hides a row under an optimistic delete, and a slice's
               // snapshot would leave it behind
-              client.registerSliced(cfg.name, params, { column: sliceBy, rows: () => params.collection._state.acceptedSyncedEntries() }),
+              client.registerSliced(cfg.name, params, { key: cfg.key, column: sliceBy, rows: () => params.collection._state.acceptedSyncedEntries() }),
       },
       onInsert: persist,
       onUpdate: persist,

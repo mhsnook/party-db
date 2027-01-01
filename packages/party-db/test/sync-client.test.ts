@@ -472,7 +472,7 @@ describe('SyncClient sliced registration', () => {
   it('holds subscribes until the socket opens, then sends each again on every reopen', () => {
     const t = openTransport()
     const client = new SyncClient(t.transport)
-    const { loadSubset } = client.registerSliced('comments', recorder().sink, { column: 'thread_id', rows: () => [] })
+    const { loadSubset } = client.registerSliced('comments', recorder().sink, { key: 'id', column: 'thread_id', rows: () => [] })
     void loadSubset({ where: { type: 'func', name: 'eq', args: [{ type: 'ref', path: ['thread_id'] }, { type: 'val', value: 'A' }] } as any })
     expect(t.sendFrame).not.toHaveBeenCalled()
 
@@ -490,7 +490,7 @@ describe('SyncClient sliced registration', () => {
     t.open()
     const client = new SyncClient(t.transport)
     const { sink, ops } = recorder()
-    const { loadSubset } = client.registerSliced('comments', sink, { column: 'thread_id', rows: () => [] })
+    const { loadSubset } = client.registerSliced('comments', sink, { key: 'id', column: 'thread_id', rows: () => [] })
     void loadSubset({ where: { type: 'func', name: 'eq', args: [{ type: 'ref', path: ['thread_id'] }, { type: 'val', value: 'A' }] } as any })
     t.push(snapshotOf('comments', 5, { slice: 'A' }))
     t.push({
@@ -507,7 +507,7 @@ describe('SyncClient sliced registration', () => {
   it('refuses a sliced collection on a transport that cannot send frames', () => {
     const { sendFrame, ...bare } = fakeTransport().transport
     const client = new SyncClient(bare)
-    expect(() => client.registerSliced('comments', recorder().sink, { column: 'thread_id', rows: () => [] })).toThrow(/needs a transport with sendFrame/)
+    expect(() => client.registerSliced('comments', recorder().sink, { key: 'id', column: 'thread_id', rows: () => [] })).toThrow(/needs a transport with sendFrame/)
   })
 })
 
@@ -518,7 +518,7 @@ describe('SyncClient and a sliced channel that has not registered', () => {
     client.declareSliced('comments')
     t.push({ channel: 'comments', seq: 1, ops: [{ type: 'insert', value: { id: 'a', thread_id: 'A' } }] })
     const { sink, ops } = recorder()
-    client.registerSliced('comments', sink, { column: 'thread_id', rows: () => [] })
+    client.registerSliced('comments', sink, { key: 'id', column: 'thread_id', rows: () => [] })
     expect(ops).toEqual([])
     expect((client as unknown as { pending: Map<string, unknown> }).pending.size).toBe(0)
   })

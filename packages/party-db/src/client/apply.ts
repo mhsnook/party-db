@@ -28,8 +28,10 @@ export type ChannelSink = {
   truncate: () => void
 }
 
-// What a slice's snapshot needs to replace that slice's rows (docs/architecture.md §18).
+// How to tell which slice a row is in, and which rows the collection holds
+// (docs/architecture.md §18).
 export type SliceRows = {
+  key: string
   column: string
   // the rows the room sent that the collection still holds, optimistic writes left out
   rows: () => Iterable<[Key, object]>

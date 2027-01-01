@@ -72,7 +72,7 @@ describe('a slice reset replaces only that slice (real TanStack collection)', ()
       sync: { sync: (params) => void (sink = params as unknown as ChannelSink) },
     })
     const ready = collection.preload()
-    const slicing: SliceRows = { column: 'thread_id', rows: () => collection.entries() }
+    const slicing: SliceRows = { key: 'id', column: 'thread_id', rows: () => collection.entries() }
 
     applyBatch(sink!, { channel: 'comments', seq: 1, ops: [c('a1', 'A'), c('a2', 'A'), c('b1', 'B')], ready: true, reset: true }, slicing)
     await ready

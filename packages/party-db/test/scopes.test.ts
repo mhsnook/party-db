@@ -20,7 +20,7 @@ function channel(sliceBy?: string) {
       latest: () => latest,
       settled: (seq) => (settled.push(seq), (latest = Math.max(latest ?? 0, seq as number))),
     },
-    sliceBy === undefined ? undefined : { column: sliceBy, rows: () => [] },
+    sliceBy === undefined ? undefined : { key: 'id', column: sliceBy, rows: () => [] },
   )
   const elsewhere = (seq: number) => (s.advance(seq), void (latest = seq))
   // the ids it hands on to the collection, or null when it hands on nothing

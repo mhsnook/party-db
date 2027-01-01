@@ -65,7 +65,7 @@ describe('a whole-channel reset on a real sliced collection', () => {
       id: 'comments-reset',
       getKey: (r) => r.id,
       syncMode: 'on-demand',
-      sync: { sync: (params) => client.registerSliced('comments', params as never, { column: 'thread_id', rows: () => [] }) },
+      sync: { sync: (params) => client.registerSliced('comments', params as never, { key: 'id', column: 'thread_id', rows: () => [] }) },
     })
     const threadA = createLiveQueryCollection((q) => q.from({ c: comments }).where(({ c }) => eq(c.thread_id, 'A')))
     const loaded = threadA.preload()

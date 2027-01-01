@@ -950,12 +950,16 @@ When the socket reopens, every live subscription goes up again, each from its ow
 A reset (§17) is the exception: it retires the collection with its subscriptions,
 and the fresh collection's live queries subscribe with no cursor.
 
-**Two client-side rules make over-delivery harmless:**
+**Three client-side rules keep overlapping replies harmless:**
 
 - A row for a slice the client isn't subscribed to is dropped.
 - A query with no slice in its `where` holds the whole channel beside another query's
   slice. A replay for one leaves out an op the other already holds, so it cannot put an
   older version of a row back.
+- A row deleted and created again under the same key can change slices. Each slice's
+  replay then carries only its own half, in whichever order the client asked. So the
+  slice a row left never deletes it, and never puts an older version of it back
+  (`ChannelScopes.movedOn`).
 
 **Routing is an index, not a scan.** Durable Object tags are fixed when a socket is
 accepted, and a socket has at most 10. A subscription changes after connect, so it

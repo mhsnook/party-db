@@ -198,6 +198,7 @@ Four files hold the whole contract. Read them before changing anything under `sr
 | Command | Runs |
 | --- | --- |
 | `pnpm test` | fast node unit suite (`test/*.test.ts`) — no external service |
+| `cd packages/party-db && ORACLE_RUNS_MULTIPLIER=8 pnpm test sync-oracle` | a longer run of the sync oracle (`test/sync-oracle.test.ts`): random histories of real clients against a real room, judged by an independent model. `pnpm test` runs a short one |
 | `pnpm test:integration` | the real DO, SQLite, and WebSocket path inside workerd (`test/integration/`) |
 | `pnpm test:pg` | Postgres driver lane (`test/pg/`) — skips unless `PG_URL` is set |
 | `APP=<app> pnpm test:e2e` | that app's own browser tests (`apps/<app>/e2e/`): builds party-db and the app, serves both with `wrangler dev`, drives Chromium |
